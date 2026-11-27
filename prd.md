@@ -43,48 +43,53 @@ The `human-protein-atlas-database-visualize` skill serves three primary user seg
 - **Light Mode Tokens**:
   - Background: `#FAFAF9` (Warm off-white)
   - Cards & Surfaces: `#FFFFFF`
-  - Borders & Quantitative Axis Gridlines: `#E7E5E4` (`1px solid`, `6px` to `8px` border-radius)
+  - Structural Borders & Quantitative Axis Gridlines: `#E7E5E4` (`1px solid`, `6px` to `8px` border-radius)
+  - Interactive Control Borders: `#76726D` (`>= 4.5:1` UI contrast on `#FFFFFF`)
   - Text Primary: `#1C1917`
-  - Text Secondary: `#787774`
+  - Text Secondary: `#57534E` (`7.63:1` on `#FFFFFF`; `#787774` retained for inactive organelle strokes)
+  - Accessible Semantic Text Tokens: Teal `#0F766E`, Amber `#B45309`, Indigo `#4F46E5`, Emerald `#047857`, Rose `#BE123C`
 - **Dark Mode Tokens**:
   - Background: `#0D0E11` (Deep charcoal)
   - Cards & Surfaces: `#16171D`
-  - Borders & Quantitative Axis Gridlines: `#292A30` (`1px solid`, `6px` to `8px` border-radius)
+  - Structural Borders & Quantitative Axis Gridlines: `#292A30` (`1px solid`, `6px` to `8px` border-radius)
+  - Interactive Control Borders: `#6B6E7B` (`>= 3.5:1` UI contrast on `#16171D`)
   - Text Primary: `#ECE8E2`
   - Text Secondary: `#9A9895`
+  - Accessible Semantic Text Tokens: Teal `#2DD4BF`, Amber `#FBBF24`, Indigo `#818CF8`, Emerald `#34D399`, Rose `#FB7185`
 - **Three-Icon Theme Selector**:
   - `#theme-btn-light` (Sun SVG icon, `title="Light Theme"`, `aria-label="Light Theme"`, `data-theme-mode="light"`).
   - `#theme-btn-dark` (Crescent moon SVG icon, `title="Dark Theme"`, `aria-label="Dark Theme"`, `data-theme-mode="dark"`).
   - `#theme-btn-system` (Simple computer monitor SVG icon, `title="System Theme"`, `aria-label="System Theme"`, `data-theme-mode="system"`).
-  - Each button contains only its SVG icon, highlights the active mode via the `active` class and `aria-pressed="true"`, and persists mode selection in `localStorage`.
+  - Each button contains only its SVG icon (with `aria-hidden="true"`), highlights the active mode via the `active` class and `aria-pressed="true"`, and persists mode selection in `localStorage`.
 - **Cross-Platform System Theme Detection**:
   - Browser/Webview Layer: When `system` mode is selected, resolve the active theme via `window.matchMedia('(prefers-color-scheme: dark)')` and register a `'change'` event listener so operating system appearance changes update the interface in real time.
   - Host OS Layer (Backend Fallback): Query native OS appearance preference via platform commands (`defaults read -g AppleInterfaceStyle` on macOS, registry check on Windows, or `GTK_THEME` / `gsettings` / `kdeglobals` on Linux) and embed `system_theme` in the data bundle as a fallback for headless or restricted webviews.
 
-### 2.3 Semantic Data Visualization Palette
-All charts, heatmaps, subcellular maps, and network/molecular graphs use the 5-color semantic palette:
-- **Vibrant Teal (`#0D9488`)**: Primary data series, baseline metrics, structural bonds, main subcellular organelles, low IHC detection (`Score 1.0`), nominal nodes.
-- **Energetic Amber (`#D97706`)**: Secondary data series, warning thresholds, intermediate intensity, high protein stability / secretion quadrant.
-- **Vivid Indigo (`#4F46E5`)**: Comparison series, distinct molecular groups, specialized network nodes, additional subcellular organelles, medium IHC detection (`Score 2.0`), organ hubs.
-- **Functional Emerald (`#059669`)**: Passing metrics, positive outcomes, validated states, favorable prognostic status.
-- **Deep Rose (`#E11D48`)**: High IHC staining intensity (`Score 3.0`), critical alerts, negative trends, threshold violations, translational repression alerts, unfavorable prognostic status.
+### 2.3 Semantic Data Visualization Palette & Accessibility
+All charts, heatmaps, subcellular maps, and network/molecular graphs use the 5-color semantic graphic palette paired with theme-aware WCAG 2.2 AA text tokens (`>= 4.5:1` normal text, `>= 3.0:1` interactive control boundaries):
+- **Vibrant Teal (`#0D9488`, text `#0F766E` / `#2DD4BF`)**: Primary data series, baseline metrics, structural bonds, main subcellular organelles, low IHC detection (`Score 1.0`), nominal nodes (`#0F766E` for white-text buttons and low badges).
+- **Energetic Amber (`#D97706`, text `#B45309` / `#FBBF24`)**: Secondary data series, warning thresholds, intermediate intensity, high protein stability / secretion quadrant.
+- **Vivid Indigo (`#4F46E5`, text `#4F46E5` / `#818CF8`)**: Comparison series, distinct molecular groups, specialized network nodes, additional subcellular organelles, medium IHC detection (`Score 2.0`), organ hubs.
+- **Functional Emerald (`#059669`, text `#047857` / `#34D399`)**: Passing metrics, positive outcomes, validated states, favorable prognostic status.
+- **Deep Rose (`#E11D48`, text `#BE123C` / `#FB7185`)**: High IHC staining intensity (`Score 3.0`), critical alerts, negative trends, threshold violations, translational repression alerts, unfavorable prognostic status.
 
-#### Visualization Guidelines
-- **Matrices & Heatmaps**: Transition smoothly from the surface background tone through **Vibrant Teal** (`#0D9488`) and **Vivid Indigo** (`#4F46E5`) to **Deep Rose** (`#E11D48`) so concentration gradients are legible in both light and dark themes.
+#### Visualization & WCAG 2.2 AA Guidelines
+- **Matrices & Heatmaps**: Transition from surface background tone through Teal (`#0F766E` / `#0D9488`) and **Vivid Indigo** (`#4F46E5`) to **Deep Rose** (`#E11D48`) with `>= 4.5:1` foreground text contrast in both themes.
 - **Network & Molecular Graphs**: Color nodes by category or validation state using the semantic palette above, with semi-transparent edge strokes derived from the connected node state.
 - **Chart Backgrounds & Gridlines**: Keep chart plot backgrounds transparent so they inherit the active light or dark surface color, and use subtle axis gridlines (`#E7E5E4` in light mode, `#292A30` in dark mode).
 - **Tables**: Render numerical and tabular data in a monospaced font (`IBM Plex Mono` or `Geist Mono`) with `font-variant-numeric: tabular-nums` and thin horizontal row dividers.
+- **Landmarks, Keyboard Navigation & Textual Cues**: Enforce semantic landmarks (`<header>`, `<nav role="tablist">`, `<main id="main-content">`, `<footer>`), a visible-on-focus skip link, WAI-ARIA tab keyboard controls (ArrowLeft/ArrowRight/Home/End), `:focus-visible` focus rings across all interactive controls (including `.sr-only` file upload input, clickable table rows, and SVG organelles), `@media (prefers-reduced-motion: reduce)` animation suppression, and explicit bracketed textual status indicators (`[MAIN]`, `[ADDITIONAL]`, `[HIGH]`, `[MEDIUM]`, `[LOW]`, `[NOT DETECTED]`, `[FAVORABLE]`, `[UNFAVORABLE]`).
 
 ### 2.4 Runtime Environment & Viewport State Preservation
-- **Self-Contained Execution**: Dashboards run inside standard browsers as well as sandboxed or embedded webviews using standard HTML5, CSS custom properties, and JavaScript.
-- **Dynamic State Updates**: UI components support incremental state updates and live data refresh without resetting user viewport state, scroll position, or active chart/camera interactions.
+- **Self-Contained Execution**: Dashboards run inside standard browsers as well as sandboxed or embedded webviews using standard HTML5, CSS custom properties, and JavaScript with zero external network asset dependencies.
+- **Dynamic State Updates**: UI components support incremental state updates and same-origin SSE live data refresh without resetting user viewport state, scroll position, or active chart/camera interactions.
 - **Standalone Output (`dashboard.html`)**: Build workflows emit a self-contained `./dashboard.html` file at the project root directory that can be opened directly from disk or served over HTTP with Server-Sent Events (SSE).
 - **Empirical Data Rendering**: Views render actual computed datasets, provenance records, and validation records from the active workspace without placeholder text.
 
 ### 2.5 Verification Checklist & Acceptance Criteria
-1. **Self-Contained Output**: Build workflow produces a self-contained `./dashboard.html` file that renders both offline from disk and via live SSE streaming.
+1. **Self-Contained & Isolated Output**: Build workflow produces a self-contained `./dashboard.html` file protected by a Content-Security-Policy meta directive blocking external web fonts, third-party scripts, and cross-origin connections.
 2. **Three-Icon Theme Selector**: Presents three side-by-side textless SVG icon buttons (Sun for Light, Crescent Moon for Dark, Computer Monitor for System) with real-time OS theme tracking and `localStorage` persistence.
-3. **Exact Token Compliance**: Both Light Mode and Dark Mode apply the exact surface, border, and text hex tokens specified in Section 2.2.
+3. **WCAG 2.2 AA Contrast & Keyboard Access**: Both Light Mode and Dark Mode meet `>= 4.5:1` text contrast and `>= 3.0:1` UI control contrast, with full keyboard navigation, WAI-ARIA tabs, and `:focus-visible` outlines.
 4. **Semantic Visualization Palette**: All 2D charts, 3D structural views, and SVG node maps apply the semantic data visualization palette from Section 2.3 and re-render cleanly when switching themes.
 5. **Empirical Data Display**: Renders computed workspace data, pipeline provenance records, and mandatory Uhlen (2015) and Thul (2017) citations without placeholder text.
 
@@ -200,8 +205,10 @@ All charts, heatmaps, subcellular maps, and network/molecular graphs use the 5-c
 
 ### 5.2 Security & Data Privacy Compliance
 - **Zero Personal Identifiers & Protected Health Information**: All sample fixtures, test records, and reference datasets represent aggregate reference biology. No Protected Health Information or Personally Identifiable Information is accepted, stored, or processed.
+- **Transport & Identifier Validation**: Outbound live requests in `scripts/hpa_cli.py` enforce HTTPS with verified TLS (`ssl.create_default_context()`), restrict target hosts to `www.proteinatlas.org` and `proteinatlas.org`, cap response size at 25 MB, reject XML payloads containing `<!DOCTYPE` or `<!ENTITY` declarations, and validate Ensembl IDs strictly against `^ENSG\d{11}$`.
+- **Dashboard Isolation & Injection Defense**: Embedded JSON data islands escape `<`, `>`, `&`, `\u2028`, and `\u2029`; `<head>` declares a restrictive `Content-Security-Policy` blocking external web fonts, third-party scripts, object embeds, and cross-origin `connect-src`; client-side rendering escapes all dynamic values via `escapeHtml()` with delegated event listeners; inbound JSON uploads (10 MB max) and same-origin SSE payloads undergo schema validation and prototype-key filtering; and CSV export neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`).
 - **Safe File Handling**: All file paths are resolved relative to the project root directory or explicit user-provided output paths.
-- **Self-Contained Execution**: The generated `./dashboard.html` embeds its full dataset and stylesheet so users can open the file directly from disk or serve it via HTTP with Server-Sent Events (SSE) without external dependencies.
+- **Self-Contained Execution**: The generated `./dashboard.html` embeds its full dataset and stylesheet so users can open the file directly from disk or serve it via HTTP with same-origin Server-Sent Events (SSE) without external dependencies.
 
 ---
 
@@ -211,7 +218,8 @@ All charts, heatmaps, subcellular maps, and network/molecular graphs use the 5-c
 | :--- | :--- | :--- | :--- |
 | **Missing License File** | Pre-flight check before API call or pipeline run | Prints CC BY-SA 4.0 notice to stdout, creates `.licenses/human_protein_atlas_database_visualize_LICENSE.txt` with UTC timestamp, and proceeds. | `0` |
 | **Unrecognized Gene Symbol** | Empty search response or missing mock fixture key | Logs descriptive error message identifying the unmapped symbol; raises validation error when input is empty or invalid. | `1` |
-| **Malformed Ensembl ID** | Prefix validation (`not startswith('ENSG')`) | Rejects invalid identifier format with structured error message explaining expected `ENSG...` format. | `1` |
+| **Malformed Ensembl ID** | Canonical regex validation (`^ENSG\d{11}$`) | Rejects invalid or path-traversal identifier strings with a structured `ValueError` explaining the canonical `ENSG` + 11-digit format. | `1` |
+| **Disallowed URL or Unsafe XML** | HTTPS host allowlist & `<!DOCTYPE`/`<!ENTITY` check | Rejects non-HTTPS/non-HPA URLs and XML payloads containing DTD or entity declarations before parsing. | `1` |
 | **Network Timeout / HTTP 429 / 503** | HTTP client exception / status code check | Retries up to 3 times with exponential backoff; if network remains unreachable, logs actionable message advising `--mock` flag for offline usage. | `2` |
 | **Missing or Empty Tissue Filter Match** | Tissue filter list matches zero tissues in dataset | Preserves valid JSON output structure with `total_tissues_profiled: 0` and empty `organ_systems` dictionary rather than crashing with ZeroDivisionError. | `0` |
 | **Unmapped Subcellular Term or Tissue** | Term not present in ontology JSON dictionary | Assigns fallback default category (`Other / Unclassified`, semantic color `#0D9488`, generic Uberon/GO placeholder) and logs a warning without halting execution. | `0` |

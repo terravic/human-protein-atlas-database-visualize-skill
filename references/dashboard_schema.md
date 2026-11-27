@@ -54,3 +54,8 @@ The standalone interactive HTML5 dashboard (`dashboard.html`) embeds a structure
   }
 }
 ```
+
+## Security and Validation Rules
+
+- **Script-Tag Safe Serialization**: Before embedding payloads inside `<script id="hpa-dashboard-data" type="application/json">`, `<`, `>`, `&`, `\u2028`, and `\u2029` are Unicode-escaped to prevent premature script tag termination.
+- **Inbound Payload Validation**: Both client-side custom JSON uploads (capped at 10 MB) and same-origin Server-Sent Events (SSE) messages are validated against required fields (`gene_symbol`, canonical `ensembl_id`, and `tissue_ihc_summary`) and rejected if forbidden prototype keys (`__proto__`, `constructor`, `prototype`) are present.

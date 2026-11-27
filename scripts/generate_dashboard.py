@@ -255,14 +255,52 @@ def _build_reference_catalog(primary_payload: Dict[str, Any]) -> Dict[str, Dict[
     return catalog
 
 
+def _safe_json_for_script_tag(obj: Any) -> str:
+    """Serialize JSON safely for embedding inside HTML <script type='application/json'> elements."""
+    raw = json.dumps(obj, separators=(",", ":"))
+    return (
+        raw.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
+    """Validate required fields and types of the dashboard payload against the schema contract."""
+    if not isinstance(payload, dict):
+        raise ValueError("Dashboard payload must be a JSON object.")
+    required_str_keys = ("gene_symbol", "ensembl_id", "uniprot_id", "gene_description", "validation_status")
+    for key in required_str_keys:
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise ValueError(f"Dashboard payload missing required non-empty string field: '{key}'.")
+    required_dict_keys = (
+        "rna_protein_agreement",
+        "subcellular_summary",
+        "tissue_ihc_summary",
+        "concordance_summary",
+        "pathology_summary",
+    )
+    for key in required_dict_keys:
+        if not isinstance(payload.get(key), dict):
+            raise ValueError(f"Dashboard payload missing required object field: '{key}'.")
+
+
 def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) -> str:
     """Compile the standalone HTML5 dashboard from the processed HPA payload."""
-    gene = html.escape(str(payload["gene_symbol"]))
-    ensembl = html.escape(str(payload["ensembl_id"]))
-    uniprot = html.escape(str(payload["uniprot_id"]))
-    desc = html.escape(str(payload["gene_description"]))
-    validation = html.escape(str(payload["validation_status"]))
-    header_title = html.escape(title or f"Human Protein Atlas Spatial & Anatomical Dashboard: {gene} ({ensembl})")
+    validate_dashboard_payload(payload)
+    raw_gene = str(payload["gene_symbol"])
+    raw_ensembl = str(payload["ensembl_id"])
+    gene = html.escape(raw_gene, quote=True)
+    ensembl = html.escape(raw_ensembl, quote=True)
+    uniprot = html.escape(str(payload["uniprot_id"]), quote=True)
+    desc = html.escape(str(payload["gene_description"]), quote=True)
+    validation = html.escape(str(payload["validation_status"]), quote=True)
+    header_title = html.escape(
+        title or f"Human Protein Atlas Spatial & Anatomical Dashboard: {raw_gene} ({raw_ensembl})",
+        quote=True,
+    )
 
     subcell_svg = vs.render_subcellular_svg(payload["subcellular_summary"])
     ihc_cards_html = vt.render_tissue_ihc_html(payload["tissue_ihc_summary"])
@@ -280,37 +318,39 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     for ann in sub_summary.get("annotations", []):
         is_main = ann.get("localization_type") == "Main"
         badge_style = (
-            "border: 1px solid #0D9488; color: #0D9488;"
+            "border: 1px solid var(--text-teal); color: var(--text-teal);"
             if is_main
-            else "border: 1px solid #4F46E5; color: #4F46E5;"
+            else "border: 1px solid var(--text-indigo); color: var(--text-indigo);"
         )
+        loc_tier = html.escape(str(ann.get("localization_type", "")), quote=True)
+        svg_target = html.escape(str(ann.get("svg_element_id", "")), quote=True)
         go_rows_html.append(
-            f'<tr class="border-b cursor-pointer" style="border-color: var(--border-color);" '
-            f'onclick="highlightOrganelleById(\'{html.escape(ann.get("svg_element_id", ""))}\')">'
-            f'<td class="py-2.5 px-3 font-semibold">{html.escape(str(ann.get("name", "")))}</td>'
-            f'<td class="py-2.5 px-3 font-mono text-xs">{html.escape(str(ann.get("go_id", "")))}</td>'
+            f'<tr class="border-b cursor-pointer organelle-table-row" style="border-color: var(--border-color);" '
+            f'data-organelle-id="{svg_target}" tabindex="0" role="button">'
+            f'<td class="py-2.5 px-3 font-semibold">{html.escape(str(ann.get("name", "")), quote=True)}</td>'
+            f'<td class="py-2.5 px-3 font-mono text-xs">{html.escape(str(ann.get("go_id", "")), quote=True)}</td>'
             f'<td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs font-semibold" style="{badge_style}">'
-            f'{html.escape(str(ann.get("localization_type", "")))}</span></td>'
-            f'<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("category", "")))}</td>'
-            f'<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("description", "")))}</td>'
+            f'[{loc_tier.upper()}]</span></td>'
+            f'<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("category", "")), quote=True)}</td>'
+            f'<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("description", "")), quote=True)}</td>'
             f'</tr>'
         )
 
     cancer_rows_html: List[str] = []
     for c_item in path_summary.get("cancer_types", DEFAULT_CANCER_TYPES):
-        c_name = html.escape(str(c_item.get("cancer", "")))
+        c_name = html.escape(str(c_item.get("cancer", "")), quote=True)
         frac = float(c_item.get("high_medium_fraction", 0.0))
-        pct_val = int(round(frac * 100))
+        pct_val = max(0, min(100, int(round(frac * 100))))
         prog = str(c_item.get("prognostic", "Non-prognostic"))
         pval = float(c_item.get("p_value", 0.1))
         if prog.lower() == "unfavorable":
-            prog_style = "border: 1px solid #E11D48; color: #E11D48; font-weight: 700;"
+            prog_style = "border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;"
             bar_color = "#E11D48"
         elif prog.lower() == "favorable":
-            prog_style = "border: 1px solid #059669; color: #059669; font-weight: 700;"
+            prog_style = "border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;"
             bar_color = "#059669"
         else:
-            prog_style = "color: var(--text-secondary);"
+            prog_style = "border: 1px solid var(--control-border); color: var(--text-secondary);"
             bar_color = "#0D9488"
 
         cancer_rows_html.append(
@@ -321,20 +361,21 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             f'<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">'
             f'<div class="h-full" style="width:{pct_val}%; background-color: {bar_color};"></div></div>'
             f'<span class="text-xs font-mono w-10 text-right">{pct_val}%</span></div></td>'
-            f'<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="{prog_style}">{html.escape(prog)}</span></td>'
+            f'<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="{prog_style}">[{html.escape(prog.upper(), quote=True)}]</span></td>'
             f'<td class="py-2 px-3 font-mono text-xs">p = {pval:.5f}</td>'
             f'</tr>'
         )
 
     catalog = _build_reference_catalog(payload)
-    json_island = json.dumps(payload, separators=(",", ":"))
-    catalog_island = json.dumps(catalog, separators=(",", ":"))
+    json_island = _safe_json_for_script_tag(payload)
+    catalog_island = _safe_json_for_script_tag(catalog)
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark" data-theme-mode="system">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <meta name="description" content="Interactive Human Protein Atlas Spatial Organelle, 3D Structural Data Diagram, Relationship Node Map, and Anatomical IHC Dashboard" />
   <title>{header_title}</title>
   <style>
@@ -347,8 +388,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       --bg-card: #FFFFFF;
       --border-color: #E7E5E4;
       --border-card: #E7E5E4;
+      --control-border: #76726D;
+      --focus-ring: #0F766E;
       --text-primary: #1C1917;
-      --text-secondary: #787774;
+      --text-secondary: #57534E;
       --grid-line: #E7E5E4;
       --organelle-inactive-fill: #FAFAF9;
       --organelle-inactive-stroke: #787774;
@@ -357,6 +400,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       --viz-indigo: #4F46E5;
       --viz-emerald: #059669;
       --viz-rose: #E11D48;
+      --viz-muted: #787774;
+      --text-teal: #0F766E;
+      --text-amber: #B45309;
+      --text-indigo: #4F46E5;
+      --text-emerald: #047857;
+      --text-rose: #BE123C;
+      --btn-primary-bg: #0F766E;
+      --badge-low-bg: #0F766E;
+      --badge-med-bg: #4F46E5;
+      --badge-high-bg: #E11D48;
       --font-sans: 'DM Sans', 'Geist Sans', system-ui, sans-serif;
       --font-serif: 'Instrument Serif', Georgia, serif;
       --font-mono: 'IBM Plex Mono', 'Geist Mono', monospace;
@@ -369,6 +422,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       --bg-card: #16171D;
       --border-color: #292A30;
       --border-card: #292A30;
+      --control-border: #6B6E7B;
+      --focus-ring: #2DD4BF;
       --text-primary: #ECE8E2;
       --text-secondary: #9A9895;
       --grid-line: #292A30;
@@ -379,6 +434,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       --viz-indigo: #4F46E5;
       --viz-emerald: #059669;
       --viz-rose: #E11D48;
+      --viz-muted: #9A9895;
+      --text-teal: #2DD4BF;
+      --text-amber: #FBBF24;
+      --text-indigo: #818CF8;
+      --text-emerald: #34D399;
+      --text-rose: #FB7185;
+      --btn-primary-bg: #0F766E;
+      --badge-low-bg: #0F766E;
+      --badge-med-bg: #4F46E5;
+      --badge-high-bg: #E11D48;
     }}
     *, *::before, *::after {{ box-sizing: border-box; }}
     body {{
@@ -389,6 +454,45 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       padding: 1.5rem;
       line-height: 1.5;
       transition: background-color 0.2s ease, color 0.2s ease;
+    }}
+    .skip-link {{
+      position: absolute;
+      left: -9999px;
+      top: 0.5rem;
+      z-index: 1000;
+      padding: 0.5rem 1rem;
+      background-color: var(--btn-primary-bg);
+      color: #FFFFFF;
+      border-radius: var(--radius-sm);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+    }}
+    .skip-link:focus {{
+      left: 1rem;
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }}
+    .sr-only {{
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }}
+    button:focus-visible,
+    a:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    [tabindex="0"]:focus-visible,
+    .organelle-node:focus-visible,
+    .file-upload-label:focus-within {{
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
     }}
     h1, h2, .serif-display {{
       font-family: var(--font-serif);
@@ -508,7 +612,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .border-t {{ border-top: 1px solid var(--border-color); }}
     .border-b {{ border-bottom: 1px solid var(--border-color); }}
     .overflow-hidden {{ overflow: hidden; }}
-    .overflow-x-auto {{ overflow-x-auto: auto; overflow-x: auto; }}
+    .overflow-x-auto {{ overflow-x: auto; }}
     .relative {{ position: relative; }}
     .absolute {{ position: absolute; }}
     .bottom-3 {{ bottom: 0.75rem; }}
@@ -533,7 +637,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .control-btn {{
       background-color: var(--bg-surface);
       color: var(--text-primary);
-      border: 1px solid var(--border-color);
+      border: 1px solid var(--control-border);
       border-radius: var(--radius-sm);
       padding: 0.375rem 0.75rem;
       font-size: 0.75rem;
@@ -542,11 +646,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
     }}
     .control-btn:hover {{
-      border-color: var(--viz-teal);
+      border-color: var(--text-teal);
     }}
     .control-btn.primary, .control-btn.active {{
-      background-color: var(--viz-teal);
-      border-color: var(--viz-teal);
+      background-color: var(--btn-primary-bg);
+      border-color: var(--btn-primary-bg);
       color: #FFFFFF;
     }}
 
@@ -555,7 +659,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       display: inline-flex;
       align-items: center;
       background-color: var(--bg-page);
-      border: 1px solid var(--border-color);
+      border: 1px solid var(--control-border);
       border-radius: var(--radius-sm);
       padding: 2px;
       gap: 2px;
@@ -579,8 +683,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
     .theme-mode-btn.active {{
       background-color: var(--bg-surface);
-      color: var(--viz-teal);
-      border-color: var(--border-color);
+      color: var(--text-teal);
+      border-color: var(--control-border);
     }}
 
     /* Subcellular Organelle Nodes */
@@ -597,6 +701,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
     .organelle-active-main {{
       animation: pulseGlow 2.8s infinite ease-in-out;
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }}
     }}
 
     /* Navigation Tabs */
@@ -615,8 +726,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       color: var(--text-primary);
     }}
     .tab-button.active {{
-      border-bottom: 2px solid var(--viz-teal);
-      color: var(--viz-teal);
+      border-bottom: 2px solid var(--text-teal);
+      color: var(--text-teal);
       font-weight: 700;
     }}
 
@@ -640,6 +751,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
   </style>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <!-- Primary Embedded JSON Data Island (Schema Contract) -->
   <script id="hpa-dashboard-data" type="application/json">
 {json_island}
@@ -656,21 +769,21 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       <div class="flex flex-col items-start lg:flex-row lg:items-center lg:justify-between gap-4 w-full">
         <div class="text-left">
           <div class="flex items-center justify-start gap-2.5 flex-wrap">
-            <span class="px-2.5 py-0.5 rounded font-mono text-xs font-semibold uppercase tracking-wider" style="background-color: var(--viz-teal); color: #FFFFFF;">HPA Proteome Atlas</span>
+            <span class="px-2.5 py-0.5 rounded font-mono text-xs font-semibold uppercase tracking-wider" style="background-color: var(--btn-primary-bg); color: #FFFFFF;">HPA Proteome Atlas</span>
             <h1 id="hdr-gene-symbol" class="text-3xl" style="margin:0; line-height:1.1;">{gene}</h1>
             <span id="hdr-ensembl-id" class="font-mono text-xs px-2.5 py-0.5 rounded border" style="color: var(--text-secondary);">{ensembl}</span>
             <span id="hdr-uniprot-id" class="font-mono text-xs px-2.5 py-0.5 rounded border" style="color: var(--text-secondary);">UniProt: {uniprot}</span>
-            <span id="hdr-validation-badge" class="px-2.5 py-0.5 rounded font-mono text-xs font-semibold" style="border: 1px solid var(--viz-emerald); color: var(--viz-emerald);">
-              Validation: {validation}
+            <span id="hdr-validation-badge" class="px-2.5 py-0.5 rounded font-mono text-xs font-semibold" style="border: 1px solid var(--text-emerald); color: var(--text-emerald);">
+              [{validation.upper()}] Validation: {validation}
             </span>
-            <span id="sse-telemetry-status" class="px-2 py-0.5 rounded font-mono text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-color);">
-              Mode: Standalone / SSE Ready
+            <span id="sse-telemetry-status" class="px-2 py-0.5 rounded font-mono text-xs" style="color: var(--text-secondary); border: 1px solid var(--control-border);">
+              [STANDALONE] SSE Ready
             </span>
           </div>
           <p id="hdr-description-line" class="mt-2 text-xs" style="color: var(--text-secondary); margin-bottom:0;">
             <span class="font-semibold" style="color: var(--text-primary);">{desc}</span> |
-            Synonyms: <span class="font-mono">{html.escape(", ".join(payload.get("gene_synonyms", [])) or "None")}</span> |
-            RNA Specificity: {html.escape(str(payload.get("rna_tissue_specificity", "")))}
+            Synonyms: <span class="font-mono">{html.escape(", ".join(payload.get("gene_synonyms", [])) or "None", quote=True)}</span> |
+            RNA Specificity: {html.escape(str(payload.get("rna_tissue_specificity", "")), quote=True)}
           </p>
         </div>
 
@@ -683,9 +796,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             <option value="ERBB2">ERBB2 / HER2 (ENSG00000141736)</option>
           </select>
 
-          <label for="json-upload-input" class="control-btn" title="Load processed pipeline JSON file">
+          <label for="json-upload-input" class="control-btn file-upload-label" title="Load processed pipeline JSON file">
             Load JSON
-            <input id="json-upload-input" type="file" accept=".json" onchange="handleCustomJsonUpload(event)" class="hidden" />
+            <input id="json-upload-input" type="file" accept=".json" onchange="handleCustomJsonUpload(event)" class="sr-only" />
           </label>
 
           <button type="button" onclick="exportDashboardJson()" class="control-btn primary">
@@ -700,10 +813,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
           <!-- THREE-ICON THEME SELECTOR: Sun (Light), Moon (Dark), Monitor (System) -->
           <div id="theme-toggle-btn" class="theme-segmented-control" role="group" aria-label="Theme Mode Selector">
-            <button id="theme-btn-light" type="button" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false" onclick="setThemeMode('light')"><svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg></button><button id="theme-btn-dark" type="button" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false" onclick="setThemeMode('dark')"><svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></button><button id="theme-btn-system" type="button" class="theme-mode-btn active" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true" onclick="setThemeMode('system')"><svg id="theme-icon-system" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg></button>
+            <button id="theme-btn-light" type="button" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false" onclick="setThemeMode('light')"><svg id="theme-icon-sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg></button><button id="theme-btn-dark" type="button" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false" onclick="setThemeMode('dark')"><svg id="theme-icon-moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></button><button id="theme-btn-system" type="button" class="theme-mode-btn active" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true" onclick="setThemeMode('system')"><svg id="theme-icon-system" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg></button>
           </div>
         </div>
       </div>
+
+      <div id="upload-status-msg" role="status" aria-live="polite" class="mt-2 text-xs font-mono hidden" style="color: var(--text-secondary);"></div>
 
       <!-- Flat Divided Provenance Strip (Single-level grid cells, no nested cards) -->
       <div class="mt-4 pt-4 border-t grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
@@ -721,343 +836,346 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         </div>
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">4. Concordance Telemetry</div>
-          <div id="prov-concordance" class="font-mono font-semibold mt-0.5" style="color: var(--viz-emerald);">Index: {conc_summary["concordance_score"]:.2f} ({html.escape(str(conc_summary["concordance_classification"]))})</div>
+          <div id="prov-concordance" class="font-mono font-semibold mt-0.5" style="color: var(--text-emerald);">Index: {conc_summary["concordance_score"]:.2f} ({html.escape(str(conc_summary["concordance_classification"]), quote=True)})</div>
         </div>
       </div>
     </header>
 
-    <!-- Single-Level Bento KPI Grid -->
-    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Key Performance Indicators">
-      <div class="dashboard-card p-5">
-        <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Normal Tissues Profiled (IHC)</div>
-        <div id="kpi-total-tissues" class="text-3xl font-mono font-semibold mt-1" style="color: var(--viz-teal);">{ihc_summary["total_tissues_profiled"]}</div>
-        <div id="kpi-organ-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Across {len(ihc_summary["organ_systems"])} anatomical organ systems</div>
-      </div>
-      <div class="dashboard-card p-5">
-        <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">IHC Staining Intensity Breakdown</div>
-        <div class="flex items-baseline gap-2.5 mt-1 font-mono">
-          <span id="kpi-high-count" class="text-lg font-bold" style="color: var(--viz-rose);">High: {ihc_summary["high_expression_count"]}</span>
-          <span id="kpi-med-count" class="text-sm font-semibold" style="color: var(--viz-indigo);">Med: {ihc_summary["medium_expression_count"]}</span>
-          <span id="kpi-low-count" class="text-sm font-semibold" style="color: var(--viz-teal);">Low: {ihc_summary["low_expression_count"]}</span>
-        </div>
-        <div id="kpi-nd-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Not detected in {ihc_summary["not_detected_count"]} tissues</div>
-      </div>
-      <div class="dashboard-card p-5">
-        <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Primary Subcellular Localization</div>
-        <div id="kpi-main-locs" class="text-xl serif-display mt-1" style="color: var(--viz-teal);">{html.escape(main_locs_str)}</div>
-        <div id="kpi-add-locs" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Additional: {html.escape(add_locs_str)}</div>
-      </div>
-      <div class="dashboard-card p-5">
-        <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">RNA vs. Protein Concordance</div>
-        <div id="kpi-conc-score" class="text-3xl font-mono font-semibold mt-1" style="color: var(--viz-emerald);">{conc_summary["concordance_score"]:.2f}</div>
-        <div id="kpi-conc-label" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">{html.escape(str(conc_summary["concordance_classification"]))}</div>
-      </div>
-    </section>
-
     <!-- Interactive Navigation Tabs -->
-    <nav class="dashboard-card px-4 pt-2 flex flex-wrap gap-2 md:gap-3 border-b text-xs overflow-x-auto" role="tablist">
-      <button id="tab-btn-physics3d" type="button" onclick="switchTab('physics3d')" class="tab-button active py-3 px-2.5">
+    <nav class="dashboard-card px-4 pt-2 flex flex-wrap gap-2 md:gap-3 border-b text-xs overflow-x-auto" aria-label="Dashboard Sections" role="tablist">
+      <button id="tab-btn-physics3d" type="button" role="tab" aria-selected="true" aria-controls="tab-panel-physics3d" tabindex="0" onclick="switchTab('physics3d')" class="tab-button active py-3 px-2.5">
         1. 3D Structure
       </button>
-      <button id="tab-btn-subcellular" type="button" onclick="switchTab('subcellular')" class="tab-button py-3 px-2.5">
+      <button id="tab-btn-subcellular" type="button" role="tab" aria-selected="false" aria-controls="tab-panel-subcellular" tabindex="-1" onclick="switchTab('subcellular')" class="tab-button py-3 px-2.5">
         2. Subcellular
       </button>
-      <button id="tab-btn-anatomical" type="button" onclick="switchTab('anatomical')" class="tab-button py-3 px-2.5">
+      <button id="tab-btn-anatomical" type="button" role="tab" aria-selected="false" aria-controls="tab-panel-anatomical" tabindex="-1" onclick="switchTab('anatomical')" class="tab-button py-3 px-2.5">
         3. Tissue IHC
       </button>
-      <button id="tab-btn-concordance" type="button" onclick="switchTab('concordance')" class="tab-button py-3 px-2.5">
+      <button id="tab-btn-concordance" type="button" role="tab" aria-selected="false" aria-controls="tab-panel-concordance" tabindex="-1" onclick="switchTab('concordance')" class="tab-button py-3 px-2.5">
         4. Concordance
       </button>
-      <button id="tab-btn-pathology" type="button" onclick="switchTab('pathology')" class="tab-button py-3 px-2.5">
+      <button id="tab-btn-pathology" type="button" role="tab" aria-selected="false" aria-controls="tab-panel-pathology" tabindex="-1" onclick="switchTab('pathology')" class="tab-button py-3 px-2.5">
         5. Pathology
       </button>
-      <button id="tab-btn-explorer" type="button" onclick="switchTab('explorer')" class="tab-button py-3 px-2.5">
+      <button id="tab-btn-explorer" type="button" role="tab" aria-selected="false" aria-controls="tab-panel-explorer" tabindex="-1" onclick="switchTab('explorer')" class="tab-button py-3 px-2.5">
         6. Data Explorer
       </button>
     </nav>
 
-    <!-- Tab 1: 3D Structural Data Diagram & Interactive Relationship Node Map -->
-    <section id="tab-panel-physics3d" class="space-y-6">
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Bento Cell 1: Structural Data Diagram (3D Molecular / Volumetric Cell View with WebGL + Software Projection Fallback) -->
-        <div class="lg:col-span-2 dashboard-card p-5">
-          <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color: var(--border-color);">
-            <div>
-              <h2 class="text-xl" style="margin:0;">Structural Data Diagram</h2>
-              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-                3D spatial organelle &amp; molecular compartment geometry with WebGL context detection and deterministic software projection fallback.
-              </p>
-            </div>
-            <div class="flex items-center gap-2 flex-wrap text-xs">
-              <button id="btn-3d-mode-cell" type="button" onclick="set3DPhysicsMode('CELL')" class="control-btn active">
-                3D Cellular Structure
-              </button>
-              <button id="btn-3d-mode-network" type="button" onclick="set3DPhysicsMode('NETWORK')" class="control-btn">
-                3D Organ Network
-              </button>
-              <button id="btn-3d-pause" type="button" onclick="toggle3DPhysicsPause()" class="control-btn">
-                Pause
-              </button>
-              <button type="button" onclick="reset3DCamera()" class="control-btn">
-                Reset Camera
-              </button>
-            </div>
-          </div>
-
-          <div class="relative mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-            <svg id="hpa-3d-physics-viewport" viewBox="0 0 760 420" class="w-full h-auto cursor-grab block select-none" style="height: 390px; background: transparent;"></svg>
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 border-t font-mono" style="border-color: var(--border-color); background-color: var(--bg-surface); color: var(--text-secondary);">
-              <span id="viewport-3d-mode-caption">Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)</span>
-              <span>Palette: Teal (#0D9488) Main | Indigo (#4F46E5) Add | Rose (#E11D48) High | Amber (#D97706) Med</span>
-            </div>
-          </div>
+    <main id="main-content" class="space-y-5">
+      <!-- Single-Level Bento KPI Grid -->
+      <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Key Performance Indicators">
+        <div class="dashboard-card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Normal Tissues Profiled (IHC)</div>
+          <div id="kpi-total-tissues" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-teal);">{ihc_summary["total_tissues_profiled"]}</div>
+          <div id="kpi-organ-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Across {len(ihc_summary["organ_systems"])} anatomical organ systems</div>
         </div>
-
-        <!-- Bento Cell 2: Spatial Telemetry & Render Engine Inspector (Flat divided sections, no nested cards) -->
-        <div class="dashboard-card p-5 flex flex-col justify-between">
-          <div>
-            <div class="pb-4 border-b" style="border-color: var(--border-color);">
-              <h3 class="text-base font-bold" style="margin:0;">Spatial Telemetry Inspector</h3>
-              <div id="phys-insp-category" class="text-xs uppercase font-mono font-semibold mt-2" style="color: var(--viz-teal);">Selected 3D Entity</div>
-              <div id="phys-insp-title" class="text-2xl serif-display mt-0.5">{html.escape(main_locs_str)}</div>
-              <div id="phys-insp-subtitle" class="text-xs font-mono mt-0.5" style="color: var(--text-secondary);">Gene: {gene} ({ensembl})</div>
-              <p id="phys-insp-details" class="text-xs mt-2" style="color: var(--text-secondary); margin-bottom:0;">
-                Select any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.
-              </p>
-            </div>
-
-            <div class="py-4 border-b" style="border-color: var(--border-color);">
-              <div class="flex items-center justify-between text-xs font-mono">
-                <span style="color: var(--text-secondary);">Projection Engine</span>
-                <span id="webgl-renderer-status" style="color: var(--viz-emerald);">WebGL + Deterministic Software Projection</span>
-              </div>
-              <div class="flex items-center justify-between text-xs mt-3">
-                <label for="spring-stiffness-slider" class="font-medium">Thermal Motion / Orbit Rate</label>
-                <input id="spring-stiffness-slider" type="range" min="1" max="10" value="5" oninput="updatePhysicsEnergy(this.value)" class="w-28" />
-              </div>
-            </div>
+        <div class="dashboard-card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">IHC Staining Intensity Breakdown</div>
+          <div class="flex items-baseline gap-2.5 mt-1 font-mono">
+            <span id="kpi-high-count" class="text-lg font-bold" style="color: var(--text-rose);">High: {ihc_summary["high_expression_count"]}</span>
+            <span id="kpi-med-count" class="text-sm font-semibold" style="color: var(--text-indigo);">Med: {ihc_summary["medium_expression_count"]}</span>
+            <span id="kpi-low-count" class="text-sm font-semibold" style="color: var(--text-teal);">Low: {ihc_summary["low_expression_count"]}</span>
           </div>
-
-          <div class="pt-4 text-xs">
-            <div class="font-semibold mb-2" style="color: var(--text-secondary);">Direct Workspace Navigation</div>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" onclick="switchTab('subcellular')" class="control-btn">Subcellular GO Map</button>
-              <button type="button" onclick="switchTab('concordance')" class="control-btn">Concordance Scatter</button>
-            </div>
-          </div>
+          <div id="kpi-nd-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Not detected in {ihc_summary["not_detected_count"]} tissues</div>
         </div>
-      </div>
-
-      <!-- Bento Cell 3: Interactive Relationship Node Map -->
-      <div class="dashboard-card p-5">
-        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color: var(--border-color);">
-          <div>
-            <h2 class="text-xl" style="margin:0;">Interactive Relationship Node Map</h2>
-            <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-              Deterministic bipartite relationship topology coupling {gene} across 10 anatomical organ systems and 44 human tissues. Drag to pan, scroll to zoom.
-            </p>
-          </div>
-          <div class="flex items-center gap-2 text-xs font-mono">
-            <button type="button" onclick="zoomNodeMap(1.2)" class="control-btn">Zoom +</button>
-            <button type="button" onclick="zoomNodeMap(0.84)" class="control-btn">Zoom -</button>
-            <button type="button" onclick="resetNodeMap()" class="control-btn">Reset Pan/Zoom</button>
-          </div>
+        <div class="dashboard-card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Primary Subcellular Localization</div>
+          <div id="kpi-main-locs" class="text-xl serif-display mt-1" style="color: var(--text-teal);">{html.escape(main_locs_str, quote=True)}</div>
+          <div id="kpi-add-locs" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Additional: {html.escape(add_locs_str, quote=True)}</div>
         </div>
-        <div class="mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-          <svg id="hpa-relationship-node-map" viewBox="0 0 1120 400" class="w-full h-auto cursor-grab block select-none" style="height: 360px; background: transparent;"></svg>
+        <div class="dashboard-card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">RNA vs. Protein Concordance</div>
+          <div id="kpi-conc-score" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-emerald);">{conc_summary["concordance_score"]:.2f}</div>
+          <div id="kpi-conc-label" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">{html.escape(str(conc_summary["concordance_classification"]), quote=True)}</div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- Tab 2: 2D Vector Subcellular Localization -->
-    <section id="tab-panel-subcellular" class="space-y-6 hidden">
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div class="lg:col-span-2 dashboard-card p-6">
-          <div class="flex items-center justify-between pb-3 mb-3 border-b flex-wrap gap-2" style="border-color: var(--border-color);">
-            <div>
-              <h2 class="text-xl" style="margin:0;">Eukaryotic Subcellular Organelle Schematic</h2>
-              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover or click any cellular compartment to inspect Gene Ontology (GO) terms and localization status.</p>
-            </div>
-            <div class="flex items-center gap-3 text-xs font-mono">
-              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-teal);"></span> Main (#0D9488)</span>
-              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-indigo);"></span> Additional (#4F46E5)</span>
-              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border inline-block" style="border-color: var(--text-secondary);"></span> Inactive</span>
-            </div>
-          </div>
-          <div id="subcellular-svg-container">
-            {subcell_svg}
-          </div>
-        </div>
-
-        <!-- Organelle Inspector Cell (Flat divided sections, no nested cards) -->
-        <div class="dashboard-card p-6 flex flex-col justify-between">
-          <div>
-            <div class="pb-4 border-b" style="border-color: var(--border-color);">
-              <h3 class="text-base font-bold" style="margin:0;">Compartment Telemetry Inspector</h3>
-              <div id="organelle-inspector" class="mt-3 space-y-1.5">
-                <div class="text-xs uppercase font-mono font-bold" style="color: var(--viz-teal);" id="insp-type">Active Compartment Summary</div>
-                <div class="text-2xl serif-display" id="insp-name">{html.escape(main_locs_str)}</div>
-                <div class="text-xs font-mono" style="color: var(--text-secondary);" id="insp-go">Primary GO Mapped Compartments</div>
-                <p class="text-xs" style="color: var(--text-secondary); margin:0;" id="insp-desc">
-                  Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.
+      <!-- Tab 1: 3D Structural Data Diagram & Interactive Relationship Node Map -->
+      <section id="tab-panel-physics3d" role="tabpanel" aria-labelledby="tab-btn-physics3d" class="space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Bento Cell 1: Structural Data Diagram (3D Molecular / Volumetric Cell View with WebGL + Software Projection Fallback) -->
+          <div class="lg:col-span-2 dashboard-card p-5">
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color: var(--border-color);">
+              <div>
+                <h2 class="text-xl" style="margin:0;">Structural Data Diagram</h2>
+                <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
+                  3D spatial organelle &amp; molecular compartment geometry with WebGL context detection and deterministic software projection fallback.
                 </p>
               </div>
+              <div class="flex items-center gap-2 flex-wrap text-xs">
+                <button id="btn-3d-mode-cell" type="button" onclick="set3DPhysicsMode('CELL')" class="control-btn active">
+                  3D Cellular Structure
+                </button>
+                <button id="btn-3d-mode-network" type="button" onclick="set3DPhysicsMode('NETWORK')" class="control-btn">
+                  3D Organ Network
+                </button>
+                <button id="btn-3d-pause" type="button" onclick="toggle3DPhysicsPause()" class="control-btn">
+                  Pause
+                </button>
+                <button type="button" onclick="reset3DCamera()" class="control-btn">
+                  Reset Camera
+                </button>
+              </div>
             </div>
 
-            <div class="mt-4">
-              <h4 class="text-xs font-bold uppercase tracking-wider mb-2" style="color: var(--text-secondary);">Detected Organelle Annotations</h4>
-              <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                  <thead>
-                    <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
-                      <th class="py-2 px-3">Compartment</th>
-                      <th class="py-2 px-3">GO ID</th>
-                      <th class="py-2 px-3">Tier</th>
-                      <th class="py-2 px-3">Category</th>
-                      <th class="py-2 px-3">Function</th>
-                    </tr>
-                  </thead>
-                  <tbody id="go-annotation-tbody">
-                    {"".join(go_rows_html)}
-                  </tbody>
-                </table>
+            <div class="relative mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
+              <svg id="hpa-3d-physics-viewport" role="img" aria-label="3D Structural Data Diagram Viewport" viewBox="0 0 760 420" class="w-full h-auto cursor-grab block select-none" style="height: 390px; background: transparent;"></svg>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 border-t font-mono" style="border-color: var(--border-color); background-color: var(--bg-surface); color: var(--text-secondary);">
+                <span id="viewport-3d-mode-caption">Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)</span>
+                <span>Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose | [MED] Amber</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bento Cell 2: Spatial Telemetry & Render Engine Inspector (Flat divided sections, no nested cards) -->
+          <div class="dashboard-card p-5 flex flex-col justify-between">
+            <div>
+              <div class="pb-4 border-b" style="border-color: var(--border-color);">
+                <h3 class="text-base font-bold" style="margin:0;">Spatial Telemetry Inspector</h3>
+                <div id="phys-insp-category" class="text-xs uppercase font-mono font-semibold mt-2" style="color: var(--text-teal);">Selected 3D Entity</div>
+                <div id="phys-insp-title" class="text-2xl serif-display mt-0.5">{html.escape(main_locs_str, quote=True)}</div>
+                <div id="phys-insp-subtitle" class="text-xs font-mono mt-0.5" style="color: var(--text-secondary);">Gene: {gene} ({ensembl})</div>
+                <p id="phys-insp-details" class="text-xs mt-2" style="color: var(--text-secondary); margin-bottom:0;">
+                  Select any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.
+                </p>
+              </div>
+
+              <div class="py-4 border-b" style="border-color: var(--border-color);">
+                <div class="flex items-center justify-between text-xs font-mono">
+                  <span style="color: var(--text-secondary);">Projection Engine</span>
+                  <span id="webgl-renderer-status" style="color: var(--text-emerald);">WebGL + Deterministic Software Projection</span>
+                </div>
+                <div class="flex items-center justify-between text-xs mt-3">
+                  <label for="spring-stiffness-slider" class="font-medium">Thermal Motion / Orbit Rate</label>
+                  <input id="spring-stiffness-slider" type="range" min="1" max="10" value="5" oninput="updatePhysicsEnergy(this.value)" class="w-28" />
+                </div>
+              </div>
+            </div>
+
+            <div class="pt-4 text-xs">
+              <div class="font-semibold mb-2" style="color: var(--text-secondary);">Direct Workspace Navigation</div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" onclick="switchTab('subcellular')" class="control-btn">Subcellular GO Map</button>
+                <button type="button" onclick="switchTab('concordance')" class="control-btn">Concordance Scatter</button>
               </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- Tab 3: Anatomical Tissue Expression Heatmap Matrix & 10-System Bento Grid -->
-    <section id="tab-panel-anatomical" class="space-y-6 hidden">
-      <!-- Concentration Heatmap Matrix (Surface -> #0D9488 -> #4F46E5 -> #E11D48) -->
-      <div class="dashboard-card p-6">
-        <div class="flex flex-wrap items-center justify-between gap-4 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
-          <div>
-            <h2 class="text-xl" style="margin:0;">Anatomical IHC Concentration Heatmap Matrix</h2>
-            <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-              Smooth semantic gradient across 44 normal tissues: Surface (0.0) -&gt; Vibrant Teal #0D9488 (1.0) -&gt; Vivid Indigo #4F46E5 (2.0) -&gt; Deep Rose #E11D48 (3.0).
-            </p>
+        <!-- Bento Cell 3: Interactive Relationship Node Map -->
+        <div class="dashboard-card p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color: var(--border-color);">
+            <div>
+              <h2 class="text-xl" style="margin:0;">Interactive Relationship Node Map</h2>
+              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
+                Deterministic bipartite relationship topology coupling {gene} across 10 anatomical organ systems and 44 human tissues. Drag to pan, scroll to zoom.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 text-xs font-mono">
+              <button type="button" onclick="zoomNodeMap(1.2)" class="control-btn">Zoom +</button>
+              <button type="button" onclick="zoomNodeMap(0.84)" class="control-btn">Zoom -</button>
+              <button type="button" onclick="resetNodeMap()" class="control-btn">Reset Pan/Zoom</button>
+            </div>
           </div>
-          <div class="flex items-center gap-2 text-xs">
-            <span class="font-semibold" style="color: var(--text-secondary);">Filter Intensity:</span>
-            <button id="btn-anat-all" type="button" onclick="filterAnatomicalCards('ALL')" class="control-btn active">All Tissues</button>
-            <button id="btn-anat-high" type="button" onclick="filterAnatomicalCards('HIGH')" class="control-btn">High Only (3.0)</button>
-            <button id="btn-anat-detected" type="button" onclick="filterAnatomicalCards('DETECTED')" class="control-btn">Detected (&gt;=1.0)</button>
-          </div>
-        </div>
-        <div id="anatomical-heatmap-matrix" class="heatmap-grid mb-6"></div>
-        <div id="anatomical-cards-container">
-          {ihc_cards_html}
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 4: RNA vs Protein Concordance & 2D Scatter Viewport -->
-    <section id="tab-panel-concordance" class="space-y-6 hidden">
-      <div id="concordance-summary-container">
-        {concordance_html}
-      </div>
-
-      <!-- 2D Quantitative Scatter Plot (Transparent background, subtle #E7E5E4 / #292A30 axis gridlines) -->
-      <div class="dashboard-card p-6">
-        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b" style="border-color: var(--border-color);">
-          <div>
-            <h2 class="text-xl" style="margin:0;">Quantitative RNA Consensus (log2 nTPM) vs. IHC Stain Score</h2>
-            <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover or click any tissue coordinate point to inspect transcript abundance and antibody staining alignment.</p>
-          </div>
-          <span id="scatter-hover-readout" class="text-xs font-mono px-3 py-1 rounded border" style="border-color: var(--border-color); color: var(--text-secondary);">
-            Hover a tissue point on the plot...
-          </span>
-        </div>
-        <div class="rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-          <svg id="concordance-scatter-viewport" viewBox="0 0 860 320" class="w-full h-auto block select-none" style="height: 300px; background: transparent;"></svg>
-        </div>
-      </div>
-
-      <div class="dashboard-card p-6">
-        <h3 class="text-base font-bold mb-3" style="margin-top:0;">Tissue-Level RNA Consensus (nTPM) vs. IHC Staining Alignment Table</h3>
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead>
-              <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
-                <th class="py-2 px-3">Tissue</th>
-                <th class="py-2 px-3">Consensus RNA (nTPM)</th>
-                <th class="py-2 px-3">IHC Protein Level</th>
-                <th class="py-2 px-3">IHC Score</th>
-                <th class="py-2 px-3">Concordance Quadrant</th>
-              </tr>
-            </thead>
-            <tbody id="concordance-table-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 5: Cancer & Pathology -->
-    <section id="tab-panel-pathology" class="space-y-6 hidden">
-      <div class="dashboard-card p-6">
-        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
-          <div>
-            <h2 class="text-xl" style="margin:0;">Pathology &amp; Human Cancer Proteome Profile (17 Major Cancer Types)</h2>
-            <p id="pathology-summary-desc" class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">{html.escape(str(path_summary.get("cancer_types_summary", "")))}</p>
-          </div>
-          <span id="pathology-status-badge" class="px-3 py-1 rounded font-mono text-xs font-bold" style="border: 1px solid var(--viz-rose); color: var(--viz-rose);">
-            Overall Prognostic Status: {html.escape(str(path_summary.get("prognostic_status", "Unfavorable")))}
-          </span>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead>
-              <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
-                <th class="py-2 px-3">Cancer Type</th>
-                <th class="py-2 px-3">High / Medium Tumor Staining Fraction</th>
-                <th class="py-2 px-3">Prognostic Association</th>
-                <th class="py-2 px-3">Log-Rank p-value</th>
-              </tr>
-            </thead>
-            <tbody id="pathology-table-body">
-              {"".join(cancer_rows_html)}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 6: Interactive Data Explorer -->
-    <section id="tab-panel-explorer" class="space-y-6 hidden">
-      <div class="dashboard-card p-6">
-        <div class="flex flex-wrap items-center justify-between gap-4 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
-          <div>
-            <h2 class="text-xl" style="margin:0;">Normal Tissue Tabular Data Explorer</h2>
-            <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Search and filter all profiled human tissues, Uberon ontology IDs, IHC scores, and RNA nTPM metrics.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <input id="explorer-search" type="text" oninput="renderExplorerTable()" placeholder="Search tissue, organ system, or level..."
-                   class="control-btn font-mono" style="min-width: 240px;" />
-            <button type="button" onclick="exportTissueCsv()" class="control-btn primary">
-              Export Filtered CSV
-            </button>
+          <div class="mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
+            <svg id="hpa-relationship-node-map" role="img" aria-label="Interactive Bipartite Relationship Node Map" viewBox="0 0 1120 400" class="w-full h-auto cursor-grab block select-none" style="height: 360px; background: transparent;"></svg>
           </div>
         </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead>
-              <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
-                <th class="py-2 px-3">Organ System</th>
-                <th class="py-2 px-3">Tissue</th>
-                <th class="py-2 px-3">Uberon ID</th>
-                <th class="py-2 px-3">Cell Type</th>
-                <th class="py-2 px-3">IHC Staining Level</th>
-                <th class="py-2 px-3">Stain Score</th>
-                <th class="py-2 px-3">RNA Consensus (nTPM)</th>
-              </tr>
-            </thead>
-            <tbody id="explorer-table-body"></tbody>
-          </table>
+      </section>
+
+      <!-- Tab 2: 2D Vector Subcellular Localization -->
+      <section id="tab-panel-subcellular" role="tabpanel" aria-labelledby="tab-btn-subcellular" class="space-y-6 hidden">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div class="lg:col-span-2 dashboard-card p-6">
+            <div class="flex items-center justify-between pb-3 mb-3 border-b flex-wrap gap-2" style="border-color: var(--border-color);">
+              <div>
+                <h2 class="text-xl" style="margin:0;">Eukaryotic Subcellular Organelle Schematic</h2>
+                <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover, click, or focus and press Enter on any cellular compartment to inspect Gene Ontology (GO) terms and localization status.</p>
+              </div>
+              <div class="flex items-center gap-3 text-xs font-mono">
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-teal);"></span> [MAIN] Solid</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-indigo); border: 1px dashed var(--text-primary);"></span> [ADDITIONAL] Dashed</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border inline-block" style="border-color: var(--control-border);"></span> [INACTIVE]</span>
+              </div>
+            </div>
+            <div id="subcellular-svg-container">
+              {subcell_svg}
+            </div>
+          </div>
+
+          <!-- Organelle Inspector Cell (Flat divided sections, no nested cards) -->
+          <div class="dashboard-card p-6 flex flex-col justify-between">
+            <div>
+              <div class="pb-4 border-b" style="border-color: var(--border-color);">
+                <h3 class="text-base font-bold" style="margin:0;">Compartment Telemetry Inspector</h3>
+                <div id="organelle-inspector" class="mt-3 space-y-1.5">
+                  <div class="text-xs uppercase font-mono font-bold" style="color: var(--text-teal);" id="insp-type">Active Compartment Summary</div>
+                  <div class="text-2xl serif-display" id="insp-name">{html.escape(main_locs_str, quote=True)}</div>
+                  <div class="text-xs font-mono" style="color: var(--text-secondary);" id="insp-go">Primary GO Mapped Compartments</div>
+                  <p class="text-xs" style="color: var(--text-secondary); margin:0;" id="insp-desc">
+                    Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.
+                  </p>
+                </div>
+              </div>
+
+              <div class="mt-4">
+                <h4 class="text-xs font-bold uppercase tracking-wider mb-2" style="color: var(--text-secondary);">Detected Organelle Annotations</h4>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead>
+                      <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
+                        <th class="py-2 px-3">Compartment</th>
+                        <th class="py-2 px-3">GO ID</th>
+                        <th class="py-2 px-3">Tier</th>
+                        <th class="py-2 px-3">Category</th>
+                        <th class="py-2 px-3">Function</th>
+                      </tr>
+                    </thead>
+                    <tbody id="go-annotation-tbody">
+                      {"".join(go_rows_html)}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- Tab 3: Anatomical Tissue Expression Heatmap Matrix & 10-System Bento Grid -->
+      <section id="tab-panel-anatomical" role="tabpanel" aria-labelledby="tab-btn-anatomical" class="space-y-6 hidden">
+        <!-- Concentration Heatmap Matrix (Surface -> #0D9488 -> #4F46E5 -> #E11D48) -->
+        <div class="dashboard-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-4 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
+            <div>
+              <h2 class="text-xl" style="margin:0;">Anatomical IHC Concentration Heatmap Matrix</h2>
+              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
+                Smooth semantic gradient across 44 normal tissues: [NOT DETECTED] Surface (0.0) -&gt; [LOW] Teal (1.0) -&gt; [MEDIUM] Indigo (2.0) -&gt; [HIGH] Rose (3.0).
+              </p>
+            </div>
+            <div class="flex items-center gap-2 text-xs">
+              <span class="font-semibold" style="color: var(--text-secondary);">Filter Intensity:</span>
+              <button id="btn-anat-all" type="button" onclick="filterAnatomicalCards('ALL')" class="control-btn active">All Tissues</button>
+              <button id="btn-anat-high" type="button" onclick="filterAnatomicalCards('HIGH')" class="control-btn">High Only (3.0)</button>
+              <button id="btn-anat-detected" type="button" onclick="filterAnatomicalCards('DETECTED')" class="control-btn">Detected (&gt;=1.0)</button>
+            </div>
+          </div>
+          <div id="anatomical-heatmap-matrix" class="heatmap-grid mb-6"></div>
+          <div id="anatomical-cards-container">
+            {ihc_cards_html}
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: RNA vs Protein Concordance & 2D Scatter Viewport -->
+      <section id="tab-panel-concordance" role="tabpanel" aria-labelledby="tab-btn-concordance" class="space-y-6 hidden">
+        <div id="concordance-summary-container">
+          {concordance_html}
+        </div>
+
+        <!-- 2D Quantitative Scatter Plot (Transparent background, subtle #E7E5E4 / #292A30 axis gridlines) -->
+        <div class="dashboard-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b" style="border-color: var(--border-color);">
+            <div>
+              <h2 class="text-xl" style="margin:0;">Quantitative RNA Consensus (log2 nTPM) vs. IHC Stain Score</h2>
+              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover or click any tissue coordinate point to inspect transcript abundance and antibody staining alignment.</p>
+            </div>
+            <span id="scatter-hover-readout" class="text-xs font-mono px-3 py-1 rounded border" style="border-color: var(--control-border); color: var(--text-secondary);">
+              Hover a tissue point on the plot...
+            </span>
+          </div>
+          <div class="rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
+            <svg id="concordance-scatter-viewport" role="img" aria-label="Quantitative RNA Consensus vs IHC Stain Score Scatter Plot" viewBox="0 0 860 320" class="w-full h-auto block select-none" style="height: 300px; background: transparent;"></svg>
+          </div>
+        </div>
+
+        <div class="dashboard-card p-6">
+          <h3 class="text-base font-bold mb-3" style="margin-top:0;">Tissue-Level RNA Consensus (nTPM) vs. IHC Staining Alignment Table</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
+                  <th class="py-2 px-3">Tissue</th>
+                  <th class="py-2 px-3">Consensus RNA (nTPM)</th>
+                  <th class="py-2 px-3">IHC Protein Level</th>
+                  <th class="py-2 px-3">IHC Score</th>
+                  <th class="py-2 px-3">Concordance Quadrant</th>
+                </tr>
+              </thead>
+              <tbody id="concordance-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: Cancer & Pathology -->
+      <section id="tab-panel-pathology" role="tabpanel" aria-labelledby="tab-btn-pathology" class="space-y-6 hidden">
+        <div class="dashboard-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
+            <div>
+              <h2 class="text-xl" style="margin:0;">Pathology &amp; Human Cancer Proteome Profile (17 Major Cancer Types)</h2>
+              <p id="pathology-summary-desc" class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">{html.escape(str(path_summary.get("cancer_types_summary", "")), quote=True)}</p>
+            </div>
+            <span id="pathology-status-badge" class="px-3 py-1 rounded font-mono text-xs font-bold" style="border: 1px solid var(--text-rose); color: var(--text-rose);">
+              [{html.escape(str(path_summary.get("prognostic_status", "Unfavorable")).upper(), quote=True)}] Overall Prognostic Status: {html.escape(str(path_summary.get("prognostic_status", "Unfavorable")), quote=True)}
+            </span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
+                  <th class="py-2 px-3">Cancer Type</th>
+                  <th class="py-2 px-3">High / Medium Tumor Staining Fraction</th>
+                  <th class="py-2 px-3">Prognostic Association</th>
+                  <th class="py-2 px-3">Log-Rank p-value</th>
+                </tr>
+              </thead>
+              <tbody id="pathology-table-body">
+                {"".join(cancer_rows_html)}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 6: Interactive Data Explorer -->
+      <section id="tab-panel-explorer" role="tabpanel" aria-labelledby="tab-btn-explorer" class="space-y-6 hidden">
+        <div class="dashboard-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-4 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
+            <div>
+              <h2 class="text-xl" style="margin:0;">Normal Tissue Tabular Data Explorer</h2>
+              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Search and filter all profiled human tissues, Uberon ontology IDs, IHC scores, and RNA nTPM metrics.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <label for="explorer-search" class="sr-only">Filter tissues by name, organ system, Uberon ID, or staining level</label>
+              <input id="explorer-search" type="text" aria-label="Search tissue, organ system, Uberon ID, or IHC level" oninput="renderExplorerTable()" placeholder="Search tissue, organ system, or level..."
+                     class="control-btn font-mono" style="min-width: 240px;" />
+              <button type="button" onclick="exportTissueCsv()" class="control-btn primary">
+                Export Filtered CSV
+              </button>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="border-b" style="border-color: var(--border-color); color: var(--text-secondary);">
+                  <th class="py-2 px-3">Organ System</th>
+                  <th class="py-2 px-3">Tissue</th>
+                  <th class="py-2 px-3">Uberon ID</th>
+                  <th class="py-2 px-3">Cell Type</th>
+                  <th class="py-2 px-3">IHC Staining Level</th>
+                  <th class="py-2 px-3">Stain Score</th>
+                  <th class="py-2 px-3">RNA Consensus (nTPM)</th>
+                </tr>
+              </thead>
+              <tbody id="explorer-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
 
     <!-- Academic Citations & Scientific Disclaimer Footer -->
     <footer class="dashboard-card p-6 text-xs space-y-3" style="color: var(--text-secondary);">
@@ -1078,7 +1196,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
   <script>
     let dashboardData = JSON.parse(document.getElementById('hpa-dashboard-data').textContent);
-    const profilesCatalog = JSON.parse(document.getElementById('hpa-profiles-catalog').textContent);
+    const profilesCatalog = Object.assign(
+      Object.create(null),
+      JSON.parse(document.getElementById('hpa-profiles-catalog').textContent)
+    );
 
     /* Semantic Data Visualization Palette */
     const SEMANTIC_PALETTE = {{
@@ -1088,6 +1209,97 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       emerald: '#059669',
       rose: '#E11D48'
     }};
+
+    const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const SAFE_HEX_RE = /^#[0-9a-fA-F]{{3,8}}$/;
+
+    /* =========================================================================
+       0. SECURITY, VALIDATION & CSV SANITIZATION HELPERS
+       ========================================================================= */
+    function escapeHtml(value) {{
+      return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }}
+
+    function safeHexColor(color, fallback) {{
+      return (typeof color === 'string' && SAFE_HEX_RE.test(color)) ? color : fallback;
+    }}
+
+    function sanitizeFilenameSegment(value) {{
+      const clean = String(value || 'hpa').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+      return clean || 'hpa';
+    }}
+
+    function sanitizeCsvCell(value) {{
+      let str = String(value == null ? '' : value);
+      if (/^[=+\\-@\\t\\r]/.test(str)) {{
+        str = "'" + str;
+      }}
+      return '"' + str.replace(/"/g, '""') + '"';
+    }}
+
+    function hasForbiddenKeys(obj, depth) {{
+      if (depth > 8 || !obj || typeof obj !== 'object') return false;
+      if (Array.isArray(obj)) {{
+        return obj.some(item => hasForbiddenKeys(item, depth + 1));
+      }}
+      const keys = Object.keys(obj);
+      for (let i = 0; i < keys.length; i++) {{
+        if (FORBIDDEN_KEYS.has(keys[i])) return true;
+        if (hasForbiddenKeys(obj[keys[i]], depth + 1)) return true;
+      }}
+      return false;
+    }}
+
+    function validateDashboardPayload(obj) {{
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+      if (hasForbiddenKeys(obj, 0)) return false;
+      if (typeof obj.gene_symbol !== 'string' || !obj.gene_symbol.trim() || obj.gene_symbol.length > 64) return false;
+      if (typeof obj.ensembl_id !== 'string' || !/^ENSG[0-9]+$/.test(obj.ensembl_id.trim())) return false;
+      if (!obj.tissue_ihc_summary || typeof obj.tissue_ihc_summary !== 'object') return false;
+      if (obj.subcellular_summary && typeof obj.subcellular_summary !== 'object') return false;
+      if (obj.concordance_summary && typeof obj.concordance_summary !== 'object') return false;
+      return true;
+    }}
+
+    function setUploadStatus(message, isError) {{
+      const statusEl = document.getElementById('upload-status-msg');
+      if (!statusEl) return;
+      statusEl.textContent = message;
+      statusEl.style.color = isError ? 'var(--text-rose)' : 'var(--text-emerald)';
+      statusEl.classList.remove('hidden');
+    }}
+
+    function getThemeTextPalette(isDark) {{
+      return isDark
+        ? {{
+            primary: '#ECE8E2',
+            secondary: '#9A9895',
+            surface: '#16171D',
+            teal: '#2DD4BF',
+            amber: '#FBBF24',
+            indigo: '#818CF8',
+            emerald: '#34D399',
+            rose: '#FB7185',
+            badgeLowBg: '#0F766E'
+          }}
+        : {{
+            primary: '#1C1917',
+            secondary: '#57534E',
+            surface: '#FFFFFF',
+            teal: '#0F766E',
+            amber: '#B45309',
+            indigo: '#4F46E5',
+            emerald: '#047857',
+            rose: '#BE123C',
+            badgeLowBg: '#0F766E'
+          }};
+    }}
 
     /* =========================================================================
        1. THREE-ICON THEME CONTROLLER (LIGHT, DARK, SYSTEM + OS CHANGE LISTENER)
@@ -1120,6 +1332,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }});
 
       renderAnatomicalHeatmapMatrix(currentAnatomicalFilter);
+      renderConcordanceTable();
+      renderExplorerTable();
       draw2DConcordanceScatter();
       renderRelationshipNodeMap();
     }}
@@ -1180,26 +1394,40 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
 
     /* =========================================================================
-       3. DYNAMIC STATE UPDATES & SERVER-SENT EVENTS (SSE) STREAMING
+       3. DYNAMIC STATE UPDATES & SAME-ORIGIN SERVER-SENT EVENTS (SSE) STREAMING
        ========================================================================= */
+    function resolveSameOriginSseUrl(rawEndpoint) {{
+      const candidate = (typeof rawEndpoint === 'string' && rawEndpoint.trim()) ? rawEndpoint.trim() : '/events';
+      try {{
+        const resolved = new URL(candidate, window.location.origin);
+        if (resolved.origin !== window.location.origin) {{
+          return null;
+        }}
+        return resolved.pathname + resolved.search;
+      }} catch (e) {{
+        return null;
+      }}
+    }}
+
     function initLiveSSEStream() {{
       if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
       if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
-      const sseUrl = window.HPA_SSE_ENDPOINT || '/events';
+      const sseUrl = resolveSameOriginSseUrl(window.HPA_SSE_ENDPOINT);
+      if (!sseUrl) return;
       try {{
         const source = new EventSource(sseUrl);
         source.addEventListener('open', () => {{
           const statusEl = document.getElementById('sse-telemetry-status');
           if (statusEl) {{
-            statusEl.textContent = 'Mode: Live SSE Connected';
-            statusEl.style.color = SEMANTIC_PALETTE.emerald;
-            statusEl.style.borderColor = SEMANTIC_PALETTE.emerald;
+            statusEl.textContent = '[LIVE SSE] Connected';
+            statusEl.style.color = 'var(--text-emerald)';
+            statusEl.style.borderColor = 'var(--text-emerald)';
           }}
         }});
         source.addEventListener('message', event => {{
           try {{
             const updated = JSON.parse(event.data);
-            if (updated && updated.gene_symbol) {{
+            if (validateDashboardPayload(updated)) {{
               bindDashboardPayload(updated, {{ preserveViewport: true }});
             }}
           }} catch (err) {{}}
@@ -1210,13 +1438,20 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }} catch (e) {{}}
     }}
 
+    const TAB_ORDER = ['physics3d', 'subcellular', 'anatomical', 'concordance', 'pathology', 'explorer'];
+
     function switchTab(tabId) {{
-      const tabs = ['physics3d', 'subcellular', 'anatomical', 'concordance', 'pathology', 'explorer'];
-      tabs.forEach(t => {{
+      if (TAB_ORDER.indexOf(tabId) === -1) return;
+      TAB_ORDER.forEach(t => {{
         const panel = document.getElementById('tab-panel-' + t);
         const btn = document.getElementById('tab-btn-' + t);
-        if (panel) panel.classList.toggle('hidden', t !== tabId);
-        if (btn) btn.classList.toggle('active', t === tabId);
+        const isSelected = (t === tabId);
+        if (panel) panel.classList.toggle('hidden', !isSelected);
+        if (btn) {{
+          btn.classList.toggle('active', isSelected);
+          btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+          btn.setAttribute('tabindex', isSelected ? '0' : '-1');
+        }}
       }});
       if (tabId === 'concordance') {{
         setTimeout(draw2DConcordanceScatter, 20);
@@ -1225,8 +1460,32 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }}
     }}
 
+    function bindTabKeyboardNav() {{
+      const tablist = document.querySelector('[role="tablist"]');
+      if (!tablist) return;
+      tablist.addEventListener('keydown', e => {{
+        const currentBtn = e.target.closest('[role="tab"]');
+        if (!currentBtn) return;
+        const currentTab = currentBtn.id.replace('tab-btn-', '');
+        const idx = TAB_ORDER.indexOf(currentTab);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TAB_ORDER.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = TAB_ORDER.length - 1;
+        if (nextIdx !== -1) {{
+          e.preventDefault();
+          const nextTab = TAB_ORDER[nextIdx];
+          switchTab(nextTab);
+          const nextBtn = document.getElementById('tab-btn-' + nextTab);
+          if (nextBtn) nextBtn.focus();
+        }}
+      }});
+    }}
+
     function switchGeneProfile(symbol) {{
-      if (profilesCatalog[symbol]) {{
+      if (typeof symbol === 'string' && !FORBIDDEN_KEYS.has(symbol) && Object.prototype.hasOwnProperty.call(profilesCatalog, symbol)) {{
         bindDashboardPayload(profilesCatalog[symbol], {{ preserveViewport: true }});
       }}
     }}
@@ -1234,31 +1493,62 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     function handleCustomJsonUpload(event) {{
       const file = event.target.files && event.target.files[0];
       if (!file) return;
+      if (file.size > MAX_UPLOAD_BYTES) {{
+        setUploadStatus('[ERROR] JSON file exceeds maximum allowed size of 10 MB.', true);
+        return;
+      }}
       const reader = new FileReader();
       reader.onload = function(e) {{
         try {{
           const parsed = JSON.parse(e.target.result);
-          if (parsed && parsed.gene_symbol && parsed.tissue_ihc_summary) {{
-            profilesCatalog[parsed.gene_symbol] = parsed;
-            bindDashboardPayload(parsed, {{ preserveViewport: true }});
+          if (!validateDashboardPayload(parsed)) {{
+            setUploadStatus('[ERROR] Uploaded JSON does not match the required HPA dashboard schema.', true);
+            return;
           }}
-        }} catch (err) {{}}
+          const safeSymbol = parsed.gene_symbol.trim();
+          if (!FORBIDDEN_KEYS.has(safeSymbol)) {{
+            profilesCatalog[safeSymbol] = parsed;
+          }}
+          bindDashboardPayload(parsed, {{ preserveViewport: true }});
+          setUploadStatus('[LOADED] Profile ' + safeSymbol + ' (' + parsed.ensembl_id + ') validated and loaded.', false);
+        }} catch (err) {{
+          setUploadStatus('[ERROR] Invalid JSON syntax in uploaded file.', true);
+        }}
       }};
       reader.readAsText(file);
     }}
 
     function bindDashboardPayload(data, options) {{
+      if (!validateDashboardPayload(data)) return;
       const opts = options || {{ preserveViewport: true }};
       const prevScrollX = window.scrollX;
       const prevScrollY = window.scrollY;
       dashboardData = data;
+      const validationStatus = String(data.validation_status || 'Approved');
       document.getElementById('hpa-dashboard-data').textContent = JSON.stringify(data, null, 2);
       document.getElementById('hdr-gene-symbol').textContent = data.gene_symbol || 'UNKNOWN';
       document.getElementById('hdr-ensembl-id').textContent = data.ensembl_id || '';
       document.getElementById('hdr-uniprot-id').textContent = 'UniProt: ' + (data.uniprot_id || 'N/A');
-      document.getElementById('hdr-validation-badge').textContent = 'Validation: ' + (data.validation_status || 'Approved');
-      document.getElementById('hdr-description-line').innerHTML =
-        `<span class="font-semibold" style="color: var(--text-primary);">${{data.gene_description || ''}}</span> | Synonyms: <span class="font-mono">${{(data.gene_synonyms || []).join(', ') || 'None'}}</span> | RNA Specificity: ${{data.rna_tissue_specificity || ''}}`;
+      document.getElementById('hdr-validation-badge').textContent =
+        '[' + validationStatus.toUpperCase() + '] Validation: ' + validationStatus;
+
+      const descLineEl = document.getElementById('hdr-description-line');
+      if (descLineEl) {{
+        descLineEl.textContent = '';
+        const descSpan = document.createElement('span');
+        descSpan.className = 'font-semibold';
+        descSpan.style.color = 'var(--text-primary)';
+        descSpan.textContent = String(data.gene_description || '');
+        const synSpan = document.createElement('span');
+        synSpan.className = 'font-mono';
+        synSpan.textContent = (Array.isArray(data.gene_synonyms) && data.gene_synonyms.length)
+          ? data.gene_synonyms.join(', ')
+          : 'None';
+        descLineEl.appendChild(descSpan);
+        descLineEl.appendChild(document.createTextNode(' | Synonyms: '));
+        descLineEl.appendChild(synSpan);
+        descLineEl.appendChild(document.createTextNode(' | RNA Specificity: ' + String(data.rna_tissue_specificity || '')));
+      }}
 
       const sub = data.subcellular_summary || {{}};
       const ihc = data.tissue_ihc_summary || {{}};
@@ -1284,9 +1574,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
       const qCounts = conc.quadrant_counts || {{}};
       const relSpan = document.getElementById('conc-card-reliability');
-      if (relSpan) relSpan.textContent = data.validation_status || 'Approved';
+      if (relSpan) relSpan.textContent = '[' + validationStatus.toUpperCase() + '] ' + validationStatus;
       const scoreBadge = document.getElementById('conc-card-score-badge');
-      if (scoreBadge) scoreBadge.textContent = `Concordance Score: ${{Number(conc.concordance_score || 0).toFixed(2)}} (${{conc.concordance_classification || ''}})`;
+      if (scoreBadge) {{
+        const clsStr = String(conc.concordance_classification || '');
+        scoreBadge.textContent = `Concordance Score: ${{Number(conc.concordance_score || 0).toFixed(2)}} [${{clsStr.toUpperCase()}}]`;
+      }}
       if (document.getElementById('conc-q-high')) document.getElementById('conc-q-high').textContent = (qCounts['Concordant High'] || 0) + ' tissues';
       if (document.getElementById('conc-q-stability')) document.getElementById('conc-q-stability').textContent = (qCounts['High Protein Stability / Secretion'] || 0) + ' tissues';
       if (document.getElementById('conc-q-low')) document.getElementById('conc-q-low').textContent = (qCounts['Concordant Low/Absent'] || 0) + ' tissues';
@@ -1329,9 +1622,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     /* =========================================================================
        4. 3D STRUCTURAL DATA DIAGRAM (DETERMINISTIC PROJECTION ENGINE)
        ========================================================================= */
+    const prefersReducedMotion = (typeof window !== 'undefined' && window.matchMedia)
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false;
+
     const physicsState = {{
       mode: 'CELL',
-      paused: false,
+      paused: prefersReducedMotion,
       rotX: 0.32,
       rotY: -0.45,
       zoom: 1.0,
@@ -1356,8 +1653,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       physicsState.particles = [];
 
       const sub = dashboardData.subcellular_summary || {{}};
-      const mainSet = new Set((sub.main_locations || []).map(s => s.toLowerCase()));
-      const addSet = new Set((sub.additional_locations || []).map(s => s.toLowerCase()));
+      const mainSet = new Set((sub.main_locations || []).map(s => String(s).toLowerCase()));
+      const addSet = new Set((sub.additional_locations || []).map(s => String(s).toLowerCase()));
 
       if (physicsState.mode === 'CELL') {{
         const compartments = [
@@ -1414,9 +1711,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }});
       }} else {{
         const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
-        const ptMap = {{}};
+        const ptMap = Object.create(null);
         ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(pt => {{
-          ptMap[pt.tissue.toLowerCase()] = pt;
+          if (pt && typeof pt.tissue === 'string') {{
+            ptMap[pt.tissue.toLowerCase()] = pt;
+          }}
         }});
 
         ORGAN_HUB_ANGLES.forEach((sysName, sIdx) => {{
@@ -1424,11 +1723,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           const hx = Math.cos(angle) * 115;
           const hz = Math.sin(angle) * 115;
           const hubIdx = physicsState.nodes.length;
+          const sysTissues = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
           physicsState.nodes.push({{
             id: 'hub-' + sIdx,
             name: sysName,
             subtitle: 'Anatomical Organ System Hub',
-            details: `Clusters ${{(sysMap[sysName] || []).length}} profiled human tissues in the ${{sysName}} system.`,
+            details: `Clusters ${{sysTissues.length}} profiled human tissues in the ${{sysName}} system.`,
             x: hx, y: 0, z: hz,
             anchorX: hx, anchorY: 0, anchorZ: hz,
             vx: 0, vy: 0, vz: 0,
@@ -1437,27 +1737,29 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             active: true
           }});
 
-          (sysMap[sysName] || []).forEach((t, tIdx) => {{
+          sysTissues.forEach((t, tIdx) => {{
             const subAngle = angle + (tIdx - 2) * 0.14;
             const tx = Math.cos(subAngle) * (162 + (tIdx % 3) * 18);
             const tz = Math.sin(subAngle) * (162 + (tIdx % 3) * 18);
-            const ty = (t.score - 1.5) * 45;
-            const pt = ptMap[t.tissue.toLowerCase()] || {{ rna_ntpm: 10.0, quadrant: 'Evaluated' }};
-            const col = t.score === 3
+            const scoreNum = Number(t.score) || 0;
+            const ty = (scoreNum - 1.5) * 45;
+            const tissueStr = String(t.tissue || '');
+            const pt = ptMap[tissueStr.toLowerCase()] || {{ rna_ntpm: 10.0, quadrant: 'Evaluated' }};
+            const col = scoreNum === 3
               ? SEMANTIC_PALETTE.rose
-              : (t.score === 2 ? SEMANTIC_PALETTE.amber : (t.score === 1 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo));
+              : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo));
             const nodeIdx = physicsState.nodes.length;
             physicsState.nodes.push({{
               id: 'tis-' + sIdx + '-' + tIdx,
-              name: t.tissue.toUpperCase(),
-              subtitle: `${{sysName}} | ${{t.uberon_id}} | IHC: ${{t.level}} (${{t.score}})`,
-              details: `Cell type: ${{t.cell_type}} | Consensus RNA: ${{pt.rna_ntpm}} nTPM | Quadrant: ${{pt.quadrant}}`,
+              name: tissueStr.toUpperCase(),
+              subtitle: `${{sysName}} | ${{t.uberon_id || ''}} | IHC: ${{t.level || ''}} (${{scoreNum}})`,
+              details: `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{pt.rna_ntpm}} nTPM | Quadrant: ${{pt.quadrant}}`,
               x: tx, y: ty, z: tz,
               anchorX: tx, anchorY: ty, anchorZ: tz,
               vx: 0, vy: 0, vz: 0,
-              radius: Math.max(5.5, Math.min(11.5, 4.5 + Math.log2((pt.rna_ntpm || 1) + 1))),
+              radius: Math.max(5.5, Math.min(11.5, 4.5 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
               color: col,
-              active: t.score >= 1
+              active: scoreNum >= 1
             }});
             physicsState.edges.push([hubIdx, nodeIdx, col]);
           }});
@@ -1525,6 +1827,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (svg) {{
         const W = 760, H = 420;
         const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+        const themePal = getThemeTextPalette(isDark);
 
         if (!physicsState.paused) {{
           physicsState.rotY += 0.003 * physicsState.energy;
@@ -1563,7 +1866,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           if (!n1 || !n2) return;
           const p1 = project3DPoint(n1.x, n1.y, n1.z, W, H);
           const p2 = project3DPoint(n2.x, n2.y, n2.z, W, H);
-          parts.push(`<line x1="${{p1.sx.toFixed(1)}}" y1="${{p1.sy.toFixed(1)}}" x2="${{p2.sx.toFixed(1)}}" y2="${{p2.sy.toFixed(1)}}" stroke="${{edgeCol || SEMANTIC_PALETTE.teal}}" stroke-opacity="0.35" stroke-width="1.2" />`);
+          const safeCol = safeHexColor(edgeCol, SEMANTIC_PALETTE.teal);
+          parts.push(`<line x1="${{p1.sx.toFixed(1)}}" y1="${{p1.sy.toFixed(1)}}" x2="${{p2.sx.toFixed(1)}}" y2="${{p2.sy.toFixed(1)}}" stroke="${{safeCol}}" stroke-opacity="0.35" stroke-width="1.2" />`);
         }});
 
         const projList = physicsState.nodes.map((n, idx) => {{
@@ -1572,21 +1876,22 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }}).sort((a, b) => b.depth - a.depth);
         physicsState.projectedNodes = projList;
 
-        const textStroke = isDark ? '#ECE8E2' : '#1C1917';
-        const mutedStroke = isDark ? '#9A9895' : '#787774';
+        const textStroke = themePal.primary;
+        const mutedStroke = themePal.secondary;
         projList.forEach(item => {{
           const n = item.node;
           const op = n.active ? '0.88' : '0.28';
           const sw = n.active ? '1.8' : '1';
+          const safeFill = safeHexColor(n.color, SEMANTIC_PALETTE.teal);
           parts.push(
             `<circle cx="${{item.sx.toFixed(1)}}" cy="${{item.sy.toFixed(1)}}" r="${{item.r.toFixed(1)}}" ` +
-            `fill="${{n.color}}" fill-opacity="${{op}}" stroke="${{n.active ? textStroke : mutedStroke}}" stroke-width="${{sw}}" ` +
-            `class="cursor-pointer" onclick="select3DNode(${{item.idx}})" />`
+            `fill="${{safeFill}}" fill-opacity="${{op}}" stroke="${{n.active ? textStroke : mutedStroke}}" stroke-width="${{sw}}" ` +
+            `class="cursor-pointer" data-3d-idx="${{item.idx}}" />`
           );
           if (n.active || physicsState.mode === 'CELL') {{
             parts.push(
               `<text x="${{item.sx.toFixed(1)}}" y="${{(item.sy - item.r - 5).toFixed(1)}}" text-anchor="middle" ` +
-              `font-family="var(--font-mono)" font-size="10" font-weight="${{n.active ? '600' : '400'}}" fill="${{n.active ? textStroke : mutedStroke}}" class="pointer-events-none">${{n.name}}</text>`
+              `font-family="var(--font-mono)" font-size="10" font-weight="${{n.active ? '600' : '400'}}" fill="${{n.active ? textStroke : mutedStroke}}" class="pointer-events-none">${{escapeHtml(n.name)}}</text>`
             );
           }}
         }});
@@ -1599,7 +1904,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           const py = parent.y + Math.sin(pt.angle * 1.3) * (pt.dist * 0.55);
           const pz = parent.z + Math.sin(pt.angle) * pt.dist;
           const pr = project3DPoint(px, py, pz, W, H);
-          parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{Math.max(1.8, 2.8 * pr.scale).toFixed(1)}}" fill="${{pt.color}}" class="pointer-events-none" />`);
+          const safePtCol = safeHexColor(pt.color, SEMANTIC_PALETTE.emerald);
+          parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{Math.max(1.8, 2.8 * pr.scale).toFixed(1)}}" fill="${{safePtCol}}" class="pointer-events-none" />`);
         }});
 
         svg.innerHTML = parts.join('');
@@ -1610,6 +1916,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     function bind3DViewportEvents() {{
       const svg = document.getElementById('hpa-3d-physics-viewport');
       if (!svg) return;
+      if (prefersReducedMotion) {{
+        const pauseBtn = document.getElementById('btn-3d-pause');
+        if (pauseBtn) pauseBtn.textContent = 'Resume';
+      }}
+      svg.addEventListener('click', e => {{
+        const target = e.target.closest('[data-3d-idx]');
+        if (!target) return;
+        const idx = Number(target.getAttribute('data-3d-idx'));
+        if (Number.isInteger(idx)) select3DNode(idx);
+      }});
       svg.addEventListener('mousedown', e => {{
         physicsState.dragging = true;
         physicsState.lastX = e.clientX;
@@ -1642,6 +1958,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       lastX: 0,
       lastY: 0
     }};
+    let relationshipNodeRegistry = [];
 
     function zoomNodeMap(factor) {{
       nodeMapState.zoom = Math.max(0.6, Math.min(2.2, nodeMapState.zoom * factor));
@@ -1655,11 +1972,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       renderRelationshipNodeMap();
     }}
 
-    function inspectRelationshipNode(title, subtitle, details) {{
+    function inspectRelationshipNodeByIdx(idx) {{
+      const entry = relationshipNodeRegistry[idx];
+      if (!entry) return;
       document.getElementById('phys-insp-category').textContent = 'Relationship Node Map';
-      document.getElementById('phys-insp-title').textContent = title;
-      document.getElementById('phys-insp-subtitle').textContent = subtitle;
-      document.getElementById('phys-insp-details').textContent = details;
+      document.getElementById('phys-insp-title').textContent = entry.title;
+      document.getElementById('phys-insp-subtitle').textContent = entry.subtitle;
+      document.getElementById('phys-insp-details').textContent = entry.details;
     }}
 
     function renderRelationshipNodeMap() {{
@@ -1668,20 +1987,32 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const W = 1120, H = 400;
       const cx = W / 2, cy = H / 2;
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
-      const textPrimary = isDark ? '#ECE8E2' : '#1C1917';
-      const textSecondary = isDark ? '#9A9895' : '#787774';
-      const surfaceColor = isDark ? '#16171D' : '#FFFFFF';
+      const themePal = getThemeTextPalette(isDark);
+      const textPrimary = themePal.primary;
+      const textSecondary = themePal.secondary;
+      const surfaceColor = themePal.surface;
 
       const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
       const sysNames = Object.keys(sysMap);
       const edges = [];
       const nodes = [];
+      relationshipNodeRegistry = [];
+
+      const registerNode = (title, subtitle, details) => {{
+        const idx = relationshipNodeRegistry.length;
+        relationshipNodeRegistry.push({{ title: String(title || ''), subtitle: String(subtitle || ''), details: String(details || '') }});
+        return idx;
+      }};
 
       // Root Gene Node
+      const rootIdx = registerNode(
+        dashboardData.gene_symbol || 'UNKNOWN',
+        dashboardData.ensembl_id || '',
+        'Central queried human protein target'
+      );
       nodes.push(
-        `<circle cx="${{cx}}" cy="${{cy}}" r="22" fill="${{SEMANTIC_PALETTE.indigo}}" stroke="${{textPrimary}}" stroke-width="2" class="cursor-pointer" ` +
-        `onclick="inspectRelationshipNode('${{dashboardData.gene_symbol}}', '${{dashboardData.ensembl_id}}', 'Central queried human protein target')" />` +
-        `<text x="${{cx}}" y="${{cy + 4}}" text-anchor="middle" font-family="var(--font-mono)" font-size="11" font-weight="700" fill="#FFFFFF" class="pointer-events-none">${{dashboardData.gene_symbol}}</text>`
+        `<circle cx="${{cx}}" cy="${{cy}}" r="22" fill="${{SEMANTIC_PALETTE.indigo}}" stroke="${{textPrimary}}" stroke-width="2" class="cursor-pointer" data-rel-idx="${{rootIdx}}" />` +
+        `<text x="${{cx}}" y="${{cy + 4}}" text-anchor="middle" font-family="var(--font-mono)" font-size="11" font-weight="700" fill="#FFFFFF" class="pointer-events-none">${{escapeHtml(dashboardData.gene_symbol)}}</text>`
       );
 
       sysNames.forEach((sysName, sIdx) => {{
@@ -1689,9 +2020,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const rx = 185, ry = 105;
         const hx = cx + Math.cos(angle) * rx;
         const hy = cy + Math.sin(angle) * ry;
-        const tissues = sysMap[sysName] || [];
+        const tissues = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
         const meanScore = tissues.length
-          ? (tissues.reduce((acc, item) => acc + item.score, 0) / tissues.length)
+          ? (tissues.reduce((acc, item) => acc + (Number(item.score) || 0), 0) / tissues.length)
           : 0;
         const hubColor = meanScore >= 2.2
           ? SEMANTIC_PALETTE.rose
@@ -1706,29 +2037,37 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           const tAngle = angle + spread;
           const tx = cx + Math.cos(tAngle) * (rx + 145 + (tIdx % 2) * 26);
           const ty = cy + Math.sin(tAngle) * (ry + 58 + (tIdx % 2) * 16);
-          const tCol = t.score === 3
+          const scoreNum = Number(t.score) || 0;
+          const tCol = scoreNum === 3
             ? SEMANTIC_PALETTE.rose
-            : (t.score === 2 ? SEMANTIC_PALETTE.amber : (t.score === 1 ? SEMANTIC_PALETTE.teal : textSecondary));
+            : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : textSecondary));
           edges.push(
             `<line x1="${{hx.toFixed(1)}}" y1="${{hy.toFixed(1)}}" x2="${{tx.toFixed(1)}}" y2="${{ty.toFixed(1)}}" stroke="${{tCol}}" stroke-opacity="0.34" stroke-width="1" />`
           );
-          const safeTis = t.tissue.replace(/'/g, '');
-          nodes.push(
-            `<circle cx="${{tx.toFixed(1)}}" cy="${{ty.toFixed(1)}}" r="${{t.score >= 2 ? 6.5 : 4.5}}" fill="${{tCol}}" stroke="${{surfaceColor}}" stroke-width="1.2" class="cursor-pointer" ` +
-            `onclick="inspectRelationshipNode('${{safeTis.toUpperCase()}}', '${{sysName}} | ${{t.uberon_id}}', 'IHC Level: ${{t.level}} (Score ${{t.score}}) in ${{t.cell_type}}')" />`
+          const tisStr = String(t.tissue || '');
+          const nodeIdx = registerNode(
+            tisStr.toUpperCase(),
+            `${{sysName}} | ${{t.uberon_id || ''}}`,
+            `IHC Level: ${{t.level || ''}} (Score ${{scoreNum}}) in ${{t.cell_type || ''}}`
           );
-          if (t.score >= 2 || tissues.length <= 3) {{
+          nodes.push(
+            `<circle cx="${{tx.toFixed(1)}}" cy="${{ty.toFixed(1)}}" r="${{scoreNum >= 2 ? 6.5 : 4.5}}" fill="${{tCol}}" stroke="${{surfaceColor}}" stroke-width="1.2" class="cursor-pointer" data-rel-idx="${{nodeIdx}}" />`
+          );
+          if (scoreNum >= 2 || tissues.length <= 3) {{
             nodes.push(
-              `<text x="${{tx.toFixed(1)}}" y="${{(ty - 8).toFixed(1)}}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="${{textSecondary}}" class="pointer-events-none">${{t.tissue}}</text>`
+              `<text x="${{tx.toFixed(1)}}" y="${{(ty - 8).toFixed(1)}}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="${{textSecondary}}" class="pointer-events-none">${{escapeHtml(tisStr)}}</text>`
             );
           }}
         }});
 
-        const safeSys = sysName.replace(/'/g, '');
+        const sysIdx = registerNode(
+          sysName,
+          `Mean IHC Score: ${{meanScore.toFixed(2)}} / 3.00`,
+          `${{tissues.length}} profiled tissues in ${{sysName}}`
+        );
         nodes.push(
-          `<circle cx="${{hx.toFixed(1)}}" cy="${{hy.toFixed(1)}}" r="11" fill="${{hubColor}}" stroke="${{surfaceColor}}" stroke-width="1.5" class="cursor-pointer" ` +
-          `onclick="inspectRelationshipNode('${{safeSys}}', 'Mean IHC Score: ${{meanScore.toFixed(2)}} / 3.00', '${{tissues.length}} profiled tissues in ${{safeSys}}')" />` +
-          `<text x="${{hx.toFixed(1)}}" y="${{(hy - 14).toFixed(1)}}" text-anchor="middle" font-family="var(--font-sans)" font-size="10" font-weight="700" fill="${{textPrimary}}" class="pointer-events-none">${{sysName}}</text>`
+          `<circle cx="${{hx.toFixed(1)}}" cy="${{hy.toFixed(1)}}" r="11" fill="${{hubColor}}" stroke="${{surfaceColor}}" stroke-width="1.5" class="cursor-pointer" data-rel-idx="${{sysIdx}}" />` +
+          `<text x="${{hx.toFixed(1)}}" y="${{(hy - 14).toFixed(1)}}" text-anchor="middle" font-family="var(--font-sans)" font-size="10" font-weight="700" fill="${{textPrimary}}" class="pointer-events-none">${{escapeHtml(sysName)}}</text>`
         );
       }});
 
@@ -1740,6 +2079,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     function bindNodeMapEvents() {{
       const svg = document.getElementById('hpa-relationship-node-map');
       if (!svg) return;
+      svg.addEventListener('click', e => {{
+        const target = e.target.closest('[data-rel-idx]');
+        if (!target) return;
+        const idx = Number(target.getAttribute('data-rel-idx'));
+        if (Number.isInteger(idx)) inspectRelationshipNodeByIdx(idx);
+      }});
       svg.addEventListener('mousedown', e => {{
         nodeMapState.dragging = true;
         nodeMapState.lastX = e.clientX;
@@ -1769,7 +2114,20 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const p = pts[idx];
       if (!p) return;
       document.getElementById('scatter-hover-readout').textContent =
-        `${{p.tissue.toUpperCase()}} | RNA: ${{p.rna_ntpm}} nTPM | IHC: ${{p.protein_level}} (Score ${{p.protein_score}}) | ${{p.quadrant}}`;
+        `${{String(p.tissue || '').toUpperCase()}} | RNA: ${{p.rna_ntpm}} nTPM | IHC: ${{p.protein_level}} (Score ${{p.protein_score}}) | ${{p.quadrant}}`;
+    }}
+
+    function bindScatterEvents() {{
+      const svg = document.getElementById('concordance-scatter-viewport');
+      if (!svg) return;
+      const handlePoint = e => {{
+        const target = e.target.closest('[data-scatter-idx]');
+        if (!target) return;
+        const idx = Number(target.getAttribute('data-scatter-idx'));
+        if (Number.isInteger(idx)) updateScatterHover(idx);
+      }};
+      svg.addEventListener('mouseover', handlePoint);
+      svg.addEventListener('click', handlePoint);
     }}
 
     function draw2DConcordanceScatter() {{
@@ -1777,6 +2135,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (!svg) return;
       const W = 860, H = 320;
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+      const themePal = getThemeTextPalette(isDark);
       const padL = 70, padR = 30, padT = 25, padB = 42;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const maxLogX = 6.5;
@@ -1785,8 +2144,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
       // Coordinate gridlines & axis tokens
       const gridColor = isDark ? '#292A30' : '#E7E5E4';
-      const axisColor = isDark ? '#9A9895' : '#787774';
-      const strokeBg = isDark ? '#16171D' : '#FFFFFF';
+      const axisColor = themePal.secondary;
+      const strokeBg = themePal.surface;
 
       const parts = [];
       // Quantitative axis gridlines
@@ -1814,7 +2173,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const lx = Math.min(maxLogX, Math.log2((Number(p.rna_ntpm) || 0) + 1));
         const jitterY = ((idx % 5) - 2) * 3.5;
         const sx = padL + (lx / maxLogX) * plotW;
-        const sy = padT + plotH - (p.protein_score / 3.2) * plotH + jitterY;
+        const sy = padT + plotH - ((Number(p.protein_score) || 0) / 3.2) * plotH + jitterY;
         let col = SEMANTIC_PALETTE.emerald;
         if (p.quadrant === 'Concordant Low/Absent') col = SEMANTIC_PALETTE.teal;
         else if (p.quadrant === 'High Protein Stability / Secretion') col = SEMANTIC_PALETTE.amber;
@@ -1822,7 +2181,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
         parts.push(
           `<circle cx="${{sx.toFixed(1)}}" cy="${{sy.toFixed(1)}}" r="5.5" fill="${{col}}" stroke="${{strokeBg}}" stroke-width="1.2" ` +
-          `class="cursor-pointer" onmouseenter="updateScatterHover(${{idx}})" onclick="updateScatterHover(${{idx}})" />`
+          `class="cursor-pointer" data-scatter-idx="${{idx}}" />`
         );
       }});
       svg.innerHTML = parts.join('');
@@ -1846,30 +2205,50 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       document.querySelectorAll('.organelle-node').forEach(node => {{
         node.addEventListener('mouseenter', () => highlightOrganelleById(node.id));
         node.addEventListener('click', () => highlightOrganelleById(node.id));
+        node.addEventListener('keydown', e => {{
+          if (e.key === 'Enter' || e.key === ' ') {{
+            e.preventDefault();
+            highlightOrganelleById(node.id);
+          }}
+        }});
       }});
+      const goTbody = document.getElementById('go-annotation-tbody');
+      if (goTbody) {{
+        goTbody.addEventListener('click', e => {{
+          const row = e.target.closest('tr[data-organelle-id]');
+          if (row) highlightOrganelleById(row.getAttribute('data-organelle-id'));
+        }});
+        goTbody.addEventListener('keydown', e => {{
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          const row = e.target.closest('tr[data-organelle-id]');
+          if (row) {{
+            e.preventDefault();
+            highlightOrganelleById(row.getAttribute('data-organelle-id'));
+          }}
+        }});
+      }}
     }}
 
-    /* Smooth Heatmap Transition: Surface -> #0D9488 -> #4F46E5 -> #E11D48 */
+    /* Smooth Heatmap Transition: Surface -> Teal -> Indigo -> Rose (WCAG AA Foreground Contrast) */
     function renderAnatomicalHeatmapMatrix(mode) {{
       const matrixEl = document.getElementById('anatomical-heatmap-matrix');
       if (!matrixEl) return;
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
-      const surfaceTone = isDark ? '#16171D' : '#FFFFFF';
-      const textMuted = isDark ? '#9A9895' : '#787774';
+      const themePal = getThemeTextPalette(isDark);
       const rows = getFlatTissueRows().filter(item => {{
         if (mode === 'HIGH') return item.score === 3;
         if (mode === 'DETECTED') return item.score >= 1;
         return true;
       }});
       matrixEl.innerHTML = rows.map(item => {{
-        let bg = surfaceTone;
-        let fg = textMuted;
-        if (item.score === 1) {{ bg = SEMANTIC_PALETTE.teal; fg = '#FFFFFF'; }}
+        let bg = themePal.surface;
+        let fg = themePal.secondary;
+        if (item.score === 1) {{ bg = themePal.badgeLowBg; fg = '#FFFFFF'; }}
         else if (item.score === 2) {{ bg = SEMANTIC_PALETTE.indigo; fg = '#FFFFFF'; }}
         else if (item.score === 3) {{ bg = SEMANTIC_PALETTE.rose; fg = '#FFFFFF'; }}
         return `<div class="heatmap-cell" style="background-color:${{bg}}; color:${{fg}};">` +
-               `<div class="text-xs font-semibold capitalize" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${{item.tissue}}</div>` +
-               `<div class="text-xs font-mono mt-0.5">${{item.level}} (${{item.score}}.0)</div>` +
+               `<div class="text-xs font-semibold capitalize" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${{escapeHtml(item.tissue)}}</div>` +
+               `<div class="text-xs font-mono mt-0.5">[${{escapeHtml(String(item.level || '').toUpperCase())}}] (${{Number(item.score) || 0}}.0)</div>` +
                `</div>`;
       }}).join('');
     }}
@@ -1882,34 +2261,37 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }});
       renderAnatomicalHeatmapMatrix(mode);
 
-      const sysMap = dashboardData.tissue_ihc_summary.organ_systems || {{}};
+      const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
       const container = document.getElementById('anatomical-cards-container');
       if (!container) return;
       const cards = [];
       Object.keys(sysMap).forEach(sysName => {{
-        const filtered = sysMap[sysName].filter(item => {{
+        const sysList = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
+        const filtered = sysList.filter(item => {{
           if (mode === 'HIGH') return item.score === 3;
           if (mode === 'DETECTED') return item.score >= 1;
           return true;
         }});
         if (!filtered.length) return;
         const rows = filtered.map(t => {{
-          const badgeColor = t.score === 3
-            ? SEMANTIC_PALETTE.rose
-            : (t.score === 2 ? SEMANTIC_PALETTE.indigo : (t.score === 1 ? SEMANTIC_PALETTE.teal : 'transparent'));
-          const badgeHtml = t.score === 0
-            ? `<span class="px-2 py-0.5 rounded font-mono text-xs" style="border: 1px solid var(--border-color); color: var(--text-secondary);">${{t.level}} (${{t.score}})</span>`
-            : `<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs text-white" style="background-color:${{badgeColor}}">${{t.level}} (${{t.score}})</span>`;
+          const scoreNum = Number(t.score) || 0;
+          const badgeColor = scoreNum === 3
+            ? 'var(--badge-high-bg)'
+            : (scoreNum === 2 ? 'var(--badge-med-bg)' : (scoreNum === 1 ? 'var(--badge-low-bg)' : 'transparent'));
+          const safeLevel = escapeHtml(String(t.level || ''));
+          const badgeHtml = scoreNum === 0
+            ? `<span class="px-2 py-0.5 rounded font-mono text-xs" style="border: 1px solid var(--control-border); color: var(--text-secondary);">[${{safeLevel.toUpperCase()}}] (${{scoreNum}})</span>`
+            : `<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs" style="background-color:${{badgeColor}}; color:#FFFFFF;">[${{safeLevel.toUpperCase()}}] (${{scoreNum}})</span>`;
           return `
             <div class="flex items-center justify-between py-2 border-b text-xs" style="border-color: var(--border-color);">
-              <div><span class="font-semibold capitalize">${{t.tissue}}</span> <span class="font-mono" style="color: var(--text-secondary);">(${{t.uberon_id}}, ${{t.cell_type}})</span></div>
+              <div><span class="font-semibold capitalize">${{escapeHtml(t.tissue)}}</span> <span class="font-mono" style="color: var(--text-secondary);">(${{escapeHtml(t.uberon_id)}}, ${{escapeHtml(t.cell_type)}})</span></div>
               ${{badgeHtml}}
             </div>`;
         }}).join('');
         cards.push(`
           <div class="organ-system-card p-4 dashboard-card">
             <div class="flex items-center justify-between mb-2">
-              <span class="font-bold text-sm" style="color: var(--viz-teal);">${{sysName}}</span>
+              <span class="font-bold text-sm" style="color: var(--text-teal);">${{escapeHtml(sysName)}}</span>
               <span class="text-xs font-mono" style="color: var(--text-secondary);">${{filtered.length}} tissues</span>
             </div>
             <div>${{rows}}</div>
@@ -1921,40 +2303,45 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     function renderConcordanceTable() {{
       const tbody = document.getElementById('concordance-table-body');
       if (!tbody) return;
-      const pts = dashboardData.concordance_summary.tissue_points || [];
+      const pts = (dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || [];
       tbody.innerHTML = pts.map(p => {{
-        let qColor = SEMANTIC_PALETTE.emerald;
-        if (p.quadrant === 'Concordant Low/Absent') qColor = SEMANTIC_PALETTE.teal;
-        else if (p.quadrant === 'High Protein Stability / Secretion') qColor = SEMANTIC_PALETTE.amber;
-        else if (!p.concordant) qColor = SEMANTIC_PALETTE.rose;
+        let qColor = 'var(--text-emerald)';
+        if (p.quadrant === 'Concordant Low/Absent') qColor = 'var(--text-teal)';
+        else if (p.quadrant === 'High Protein Stability / Secretion') qColor = 'var(--text-amber)';
+        else if (!p.concordant) qColor = 'var(--text-rose)';
+        const safeQuad = escapeHtml(p.quadrant);
         return `
           <tr class="border-b" style="border-color: var(--border-color);">
-            <td class="py-2 px-3 font-semibold capitalize" style="font-family: var(--font-sans);">${{p.tissue}}</td>
-            <td class="py-2 px-3 font-mono">${{Number(p.rna_ntpm).toFixed(1)}} nTPM</td>
-            <td class="py-2 px-3 font-mono">${{p.protein_level}}</td>
-            <td class="py-2 px-3 font-mono">${{p.protein_score}}</td>
-            <td class="py-2 px-3 font-mono font-semibold" style="color:${{qColor}};">${{p.quadrant}}</td>
+            <td class="py-2 px-3 font-semibold capitalize" style="font-family: var(--font-sans);">${{escapeHtml(p.tissue)}}</td>
+            <td class="py-2 px-3 font-mono">${{Number(p.rna_ntpm || 0).toFixed(1)}} nTPM</td>
+            <td class="py-2 px-3 font-mono">${{escapeHtml(p.protein_level)}}</td>
+            <td class="py-2 px-3 font-mono">${{Number(p.protein_score) || 0}}</td>
+            <td class="py-2 px-3 font-mono font-semibold" style="color:${{qColor}};">[${{safeQuad.toUpperCase()}}]</td>
           </tr>`;
       }}).join('');
     }}
 
     function getFlatTissueRows() {{
-      const sysMap = dashboardData.tissue_ihc_summary.organ_systems || {{}};
-      const ptMap = {{}};
-      (dashboardData.concordance_summary.tissue_points || []).forEach(p => {{
-        ptMap[p.tissue.toLowerCase()] = p.rna_ntpm;
+      const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
+      const ptMap = Object.create(null);
+      ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(p => {{
+        if (p && typeof p.tissue === 'string') {{
+          ptMap[p.tissue.toLowerCase()] = Number(p.rna_ntpm) || 0.0;
+        }}
       }});
       const rows = [];
       Object.keys(sysMap).forEach(sysName => {{
-        sysMap[sysName].forEach(t => {{
+        const list = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
+        list.forEach(t => {{
+          const tissueStr = String(t.tissue || '');
           rows.push({{
             organ_system: sysName,
-            tissue: t.tissue,
-            uberon_id: t.uberon_id,
-            cell_type: t.cell_type,
-            level: t.level,
-            score: t.score,
-            rna_ntpm: ptMap[t.tissue.toLowerCase()] ?? 0.0
+            tissue: tissueStr,
+            uberon_id: String(t.uberon_id || ''),
+            cell_type: String(t.cell_type || ''),
+            level: String(t.level || ''),
+            score: Number(t.score) || 0,
+            rna_ntpm: ptMap[tissueStr.toLowerCase()] ?? 0.0
           }});
         }});
       }});
@@ -1974,17 +2361,18 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       );
       tbody.innerHTML = rows.map(r => {{
         const lvlColor = r.score === 3
-          ? SEMANTIC_PALETTE.rose
-          : (r.score === 2 ? SEMANTIC_PALETTE.indigo : (r.score === 1 ? SEMANTIC_PALETTE.teal : 'var(--text-secondary)'));
+          ? 'var(--text-rose)'
+          : (r.score === 2 ? 'var(--text-indigo)' : (r.score === 1 ? 'var(--text-teal)' : 'var(--text-secondary)'));
+        const safeLvl = escapeHtml(r.level);
         return `
           <tr class="border-b" style="border-color: var(--border-color);">
-            <td class="py-2 px-3 font-semibold" style="font-family: var(--font-sans);">${{r.organ_system}}</td>
-            <td class="py-2 px-3 capitalize font-medium" style="font-family: var(--font-sans);">${{r.tissue}}</td>
-            <td class="py-2 px-3 font-mono">${{r.uberon_id}}</td>
-            <td class="py-2 px-3" style="font-family: var(--font-sans); color: var(--text-secondary);">${{r.cell_type}}</td>
-            <td class="py-2 px-3 font-mono font-semibold" style="color:${{lvlColor}};">${{r.level}}</td>
+            <td class="py-2 px-3 font-semibold" style="font-family: var(--font-sans);">${{escapeHtml(r.organ_system)}}</td>
+            <td class="py-2 px-3 capitalize font-medium" style="font-family: var(--font-sans);">${{escapeHtml(r.tissue)}}</td>
+            <td class="py-2 px-3 font-mono">${{escapeHtml(r.uberon_id)}}</td>
+            <td class="py-2 px-3" style="font-family: var(--font-sans); color: var(--text-secondary);">${{escapeHtml(r.cell_type)}}</td>
+            <td class="py-2 px-3 font-mono font-semibold" style="color:${{lvlColor}};">[${{safeLvl.toUpperCase()}}]</td>
             <td class="py-2 px-3 font-mono">${{r.score}}</td>
-            <td class="py-2 px-3 font-mono">${{Number(r.rna_ntpm).toFixed(1)}}</td>
+            <td class="py-2 px-3 font-mono">${{Number(r.rna_ntpm || 0).toFixed(1)}}</td>
           </tr>`;
       }}).join('');
     }}
@@ -1994,7 +2382,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = (dashboardData.gene_symbol || 'hpa') + '_dashboard_data.json';
+      a.download = sanitizeFilenameSegment(dashboardData.gene_symbol) + '_dashboard_data.json';
       a.click();
       URL.revokeObjectURL(url);
     }}
@@ -2003,13 +2391,21 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const rows = getFlatTissueRows();
       const header = ['organ_system,tissue,uberon_id,cell_type,ihc_level,ihc_score,rna_ntpm'];
       const lines = rows.map(r =>
-        `"${{r.organ_system}}","${{r.tissue}}","${{r.uberon_id}}","${{r.cell_type}}","${{r.level}}",${{r.score}},${{r.rna_ntpm}}`
+        [
+          sanitizeCsvCell(r.organ_system),
+          sanitizeCsvCell(r.tissue),
+          sanitizeCsvCell(r.uberon_id),
+          sanitizeCsvCell(r.cell_type),
+          sanitizeCsvCell(r.level),
+          Number(r.score) || 0,
+          Number(r.rna_ntpm) || 0
+        ].join(',')
       );
       const blob = new Blob([header.concat(lines).join('\\n')], {{ type: 'text/csv' }});
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = (dashboardData.gene_symbol || 'hpa') + '_tissue_ihc.csv';
+      a.download = sanitizeFilenameSegment(dashboardData.gene_symbol) + '_tissue_ihc.csv';
       a.click();
       URL.revokeObjectURL(url);
     }}
@@ -2017,7 +2413,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     document.addEventListener('DOMContentLoaded', () => {{
       detectWebGLSupport();
       initTheme();
+      bindTabKeyboardNav();
       bindOrganelleListeners();
+      bindScatterEvents();
       renderAnatomicalHeatmapMatrix('ALL');
       renderConcordanceTable();
       renderExplorerTable();

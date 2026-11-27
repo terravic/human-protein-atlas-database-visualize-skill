@@ -175,31 +175,44 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
     organ_systems = summary.get("organ_systems", {})
     ranked_meta = summary.get("ranked_organ_systems", [])
 
+    text_var_by_color = {
+        "#E11D48": "var(--text-rose, #BE123C)",
+        "#4F46E5": "var(--text-indigo, #4F46E5)",
+        "#0D9488": "var(--text-teal, #0F766E)",
+        "#787774": "var(--text-secondary, #57534E)",
+    }
+    badge_bg_by_score = {
+        3: "var(--badge-high-bg, #E11D48)",
+        2: "var(--badge-med-bg, #4F46E5)",
+        1: "var(--badge-low-bg, #0F766E)",
+    }
+
     for sys_meta in ranked_meta:
         sys_name = sys_meta["organ_system"]
         organ_score = sys_meta["organ_score"]
         sys_color = sys_meta["system_color"]
+        sys_text_color = text_var_by_color.get(sys_color, "var(--text-teal, #0F766E)")
         tissues = organ_systems.get(sys_name, [])
-        pct = min(100, int(round((organ_score / 3.0) * 100)))
+        pct = max(0, min(100, int(round((organ_score / 3.0) * 100))))
 
         rows: List[str] = []
         for t in tissues:
-            badge_bg = t["badge_color"]
-            t_name = html.escape(t["tissue"])
-            u_id = html.escape(t["uberon_id"])
-            c_type = html.escape(t["cell_type"])
-            lvl = html.escape(t["level"])
-            scr = t["score"]
+            t_name = html.escape(str(t["tissue"]), quote=True)
+            u_id = html.escape(str(t["uberon_id"]), quote=True)
+            c_type = html.escape(str(t["cell_type"]), quote=True)
+            lvl = html.escape(str(t["level"]), quote=True)
+            scr = int(t["score"])
             if scr == 0:
                 badge_html = (
                     f'<span class="px-2 py-0.5 rounded font-mono text-xs" '
-                    f'style="border: 1px solid var(--border-color); color: var(--text-secondary);">'
-                    f'{lvl} ({scr})</span>'
+                    f'style="border: 1px solid var(--control-border, #76726D); color: var(--text-secondary, #57534E);">'
+                    f'[{lvl.upper()}] ({scr})</span>'
                 )
             else:
+                badge_bg = badge_bg_by_score.get(scr, "var(--badge-low-bg, #0F766E)")
                 badge_html = (
-                    f'<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs text-white" '
-                    f'style="background-color:{badge_bg};">{lvl} ({scr})</span>'
+                    f'<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs" '
+                    f'style="background-color:{badge_bg}; color:#FFFFFF;">[{lvl.upper()}] ({scr})</span>'
                 )
             rows.append(
                 f'<div class="flex items-center justify-between py-2 border-b text-xs" style="border-color: var(--border-color);">'
@@ -211,7 +224,7 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
         cards_html.append(
             f'<div class="organ-system-card dashboard-card p-4">'
             f'<div class="flex items-center justify-between mb-2">'
-            f'<span class="font-bold text-sm" style="color:{sys_color}">{html.escape(sys_name)}</span>'
+            f'<span class="font-bold text-sm" style="color:{sys_text_color}">{html.escape(str(sys_name), quote=True)}</span>'
             f'<span class="text-xs font-mono" style="color: var(--text-secondary);">'
             f'Mean Score: {organ_score:.2f} / 3.00</span></div>'
             f'<div class="w-full h-2 rounded overflow-hidden mb-3" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">'

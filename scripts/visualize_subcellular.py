@@ -21,6 +21,7 @@ import html
 import json
 import logging
 from pathlib import Path
+import re
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -86,7 +87,8 @@ def enrich_subcellular_data(
                 "description": meta.get("description", "Eukaryotic subcellular compartment."),
             })
         else:
-            svg_id = f"cell-organelle-{loc_key.replace(' ', '-')}"
+            safe_slug = re.sub(r"[^a-z0-9_-]", "-", loc_key).strip("-") or "generic"
+            svg_id = f"cell-organelle-{safe_slug}"
             if svg_id not in active_ids:
                 active_ids.append(svg_id)
             annotations.append({
@@ -146,12 +148,17 @@ def render_subcellular_svg(
             cls = "organelle-node organelle-inactive"
             stroke_attr = 'fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25"'
 
-        safe_name = html.escape(default_name, quote=True)
-        safe_desc = html.escape(desc, quote=True)
+        safe_id = html.escape(str(svg_id), quote=True)
+        safe_name = html.escape(str(default_name), quote=True)
+        safe_go = html.escape(str(go_id), quote=True)
+        safe_type = html.escape(str(loc_type), quote=True)
+        safe_color = html.escape(str(color), quote=True)
+        safe_desc = html.escape(str(desc), quote=True)
+        aria_lbl = f"{safe_name} ({safe_go}) [{safe_type.upper()}]"
         return (
-            f'id="{svg_id}" class="{cls}" {stroke_attr} '
-            f'data-name="{safe_name}" data-go="{go_id}" '
-            f'data-type="{loc_type}" data-color="{color}" data-description="{safe_desc}"'
+            f'id="{safe_id}" class="{cls}" tabindex="0" role="button" aria-label="{aria_lbl}" {stroke_attr} '
+            f'data-name="{safe_name}" data-go="{safe_go}" '
+            f'data-type="{safe_type}" data-color="{safe_color}" data-description="{safe_desc}"'
         )
 
     svg = f"""<div class="subcellular-schematic-wrapper relative w-full">
@@ -253,7 +260,7 @@ def render_subcellular_svg(
     </g>
 
     <!-- Diagram Labels -->
-    <g font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="11" fill="var(--text-secondary, #787774)" class="pointer-events-none font-semibold">
+    <g font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="11" fill="var(--text-secondary, #57534E)" class="pointer-events-none font-semibold">
       <text x="355" y="160" text-anchor="middle">Nucleus / Nucleoplasm</text>
       <text x="332" y="252" text-anchor="middle" font-size="10">Nucleoli</text>
       <text x="548" y="238" text-anchor="middle">Golgi</text>

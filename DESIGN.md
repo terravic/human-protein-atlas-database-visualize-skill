@@ -42,22 +42,29 @@ The dashboard must natively support a clean light mode, a high-contrast dark mod
   * **Light Mode:**
     * Background: `#FAFAF9` (Warm off-white)
     * Cards & Surfaces: `#FFFFFF`
-    * Borders: `#E7E5E4` (`1px solid`, `6px` to `8px` border-radius)
-    * Text Primary: `#1C1917`
-    * Text Secondary: `#787774`
+    * Structural Borders & Gridlines: `#E7E5E4` (`1px solid`, `6px` to `8px` border-radius)
+    * Interactive Control Borders: `#76726D` (`>= 4.5:1` non-text UI contrast on `#FFFFFF`)
+    * Text Primary: `#1C1917` (`17.49:1` on `#FFFFFF`)
+    * Text Secondary: `#57534E` (`7.63:1` on `#FFFFFF`, `7.30:1` on `#FAFAF9`; `#787774` reserved for inactive SVG organelle strokes)
+    * Accessible Semantic Text Tokens: Teal `#0F766E`, Amber `#B45309`, Indigo `#4F46E5`, Emerald `#047857`, Rose `#BE123C` (all `>= 5.0:1` on `#FFFFFF`)
   * **Dark Mode:**
     * Background: `#0D0E11` (Deep charcoal)
     * Cards & Surfaces: `#16171D`
-    * Borders: `#292A30` (`1px solid`, `6px` to `8px` border-radius)
-    * Text Primary: `#ECE8E2`
-    * Text Secondary: `#9A9895`
+    * Structural Borders & Gridlines: `#292A30` (`1px solid`, `6px` to `8px` border-radius)
+    * Interactive Control Borders: `#6B6E7B` (`>= 3.5:1` non-text UI contrast on `#16171D`)
+    * Text Primary: `#ECE8E2` (`14.65:1` on `#16171D`)
+    * Text Secondary: `#9A9895` (`6.22:1` on `#16171D`)
+    * Accessible Semantic Text Tokens: Teal `#2DD4BF`, Amber `#FBBF24`, Indigo `#818CF8`, Emerald `#34D399`, Rose `#FB7185` (all `>= 5.9:1` on `#16171D`)
 
 ---
 
-## 4. Dashboard Layout and Component Rules
+## 4. Dashboard Layout, Accessibility, and Component Rules
 
-All dashboard views balance information density with scannable layout structure and concise component titles.
+All dashboard views balance information density with scannable layout structure, semantic HTML5 landmarks, and full keyboard accessibility.
 
+* **Semantic Landmarks & Headings:** Structure pages with `<header>`, `<nav role="tablist">`, `<main id="main-content">`, and `<footer>`, a single `<h1>`, a visible-on-focus skip-to-main-content link, and full WAI-ARIA Tabs semantics (`role="tab"`, `aria-selected`, `aria-controls`, `role="tabpanel"`, `aria-labelledby`, ArrowLeft/ArrowRight/Home/End keyboard navigation).
+* **Keyboard Focus & Reduced Motion:** Provide high-contrast `:focus-visible` outlines (`--focus-ring`) across all interactive buttons, tabs, inputs, file-upload labels, table rows, and interactive SVG organelle nodes; honor `@media (prefers-reduced-motion: reduce)` by disabling pulse transitions and pausing 3D auto-rotation by default.
+* **Explicit Textual State Indicators:** Pair every color-coded badge or quadrant indicator with explicit bracketed textual status tags (e.g., `[MAIN]`, `[ADDITIONAL]`, `[HIGH]`, `[MEDIUM]`, `[LOW]`, `[NOT DETECTED]`, `[FAVORABLE]`, `[UNFAVORABLE]`) so state never depends on color alone.
 * **Section Headings:** Keep component headers concise and descriptive of the underlying data domain.
 * **Tables:** Render numerical and tabular data in a monospaced font (`IBM Plex Mono` or `Geist Mono`) with `font-variant-numeric: tabular-nums` and thin horizontal row dividers.
 * **3D and Network Visualizations:**
@@ -71,19 +78,19 @@ All dashboard views balance information density with scannable layout structure 
 
 While container surfaces remain neutral and structured, charts, heatmaps, and network/molecular graphs use a high-contrast semantic color palette against both light and dark backgrounds:
 
-### Data Visualization Color Palette
+### Data Visualization Graphic Color Palette
 
-| Color Role | Hex Code | Visual Application |
-|---|---|---|
-| **Vibrant Teal** | `#0D9488` | Primary data series, baseline metrics, structural bonds, nominal nodes. |
-| **Energetic Amber** | `#D97706` | Secondary data series, warning thresholds, intermediate intensity. |
-| **Vivid Indigo** | `#4F46E5` | Comparison series, distinct molecular groups, specialized network nodes. |
-| **Functional Emerald** | `#059669` | Passing metrics, positive outcomes, validated states. |
-| **Deep Rose** | `#E11D48` | Critical alerts, negative trends, threshold violations. |
+| Color Role | Graphic Hex | Light Text Hex | Dark Text Hex | Visual Application |
+|---|---|---|---|---|
+| **Vibrant Teal** | `#0D9488` | `#0F766E` | `#2DD4BF` | Primary data series, baseline metrics, structural bonds, main compartments (`#0F766E` for white-text buttons/badges). |
+| **Energetic Amber** | `#D97706` | `#B45309` | `#FBBF24` | Secondary data series, warning thresholds, intermediate intensity. |
+| **Vivid Indigo** | `#4F46E5` | `#4F46E5` | `#818CF8` | Comparison series, distinct molecular groups, specialized network nodes. |
+| **Functional Emerald** | `#059669` | `#047857` | `#34D399` | Passing metrics, positive outcomes, validated states. |
+| **Deep Rose** | `#E11D48` | `#BE123C` | `#FB7185` | Critical alerts, negative trends, high staining intensity, unfavorable status. |
 
 ### Visualization Guidelines
 
-* **Matrices and Heatmaps:** Transition smoothly from the surface background tone through **Vibrant Teal** (`#0D9488`) and **Vivid Indigo** (`#4F46E5`) to **Deep Rose** (`#E11D48`) so concentration gradients are legible in both themes.
+* **Matrices and Heatmaps:** Transition from the surface background tone through Teal (`#0F766E` / `#0D9488`) and **Vivid Indigo** (`#4F46E5`) to **Deep Rose** (`#E11D48`) with `>= 4.5:1` foreground text contrast in both themes.
 * **Network and Molecular Graphs:** Color nodes by category or validation state using the semantic palette above, with semi-transparent edge strokes derived from the connected node state.
 * **Chart Backgrounds and Gridlines:** Keep chart plot backgrounds transparent so they inherit the active light or dark surface color, and use subtle axis gridlines (`#E7E5E4` in light mode, `#292A30` in dark mode).
 
@@ -91,8 +98,8 @@ While container surfaces remain neutral and structured, charts, heatmaps, and ne
 
 ## 6. Verification Checklist
 
-1. Does the build produce a self-contained `dashboard.html` file that renders both offline and via live SSE streaming?
+1. Does the build produce a self-contained `dashboard.html` file with a restrictive Content-Security-Policy blocking external fonts, scripts, and cross-origin connections?
 2. Does the theme selector present the three side-by-side icon buttons (Sun for Light, Moon for Dark, Computer Monitor for System) with real-time OS theme tracking?
-3. Do both Light Mode and Dark Mode apply the exact surface, border, and text hex tokens specified in Section 3?
-4. Do all 2D charts, 3D molecular views, and SVG node maps apply the semantic data visualization palette from Section 5 and re-render cleanly when switching themes?
+3. Do both Light Mode and Dark Mode meet WCAG 2.2 AA contrast (`>= 4.5:1` normal text, `>= 3.0:1` UI controls) while preserving the surface, divider, and semantic graphic tokens in Sections 3 and 5?
+4. Do all interactive controls (tabs, file upload, organelle rows, SVG compartments, theme buttons) support keyboard navigation and visible `:focus-visible` rings?
 5. Does the dashboard display the live workspace data, provenance citations, and validation records without placeholder text?

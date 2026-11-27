@@ -25,6 +25,7 @@ All paths originate from the project root directory:
 |-- DESIGN.md
 |-- LICENSE
 |-- README.md
+|-- SECURITY_AUDIT.md
 |-- SKILL.md
 |-- SKILL_LICENSES.md
 |-- dashboard.html
@@ -37,6 +38,11 @@ All paths originate from the project root directory:
 |   `-- skill_workflow_overview.png
 |-- documents/
 |   `-- prd.md
+|-- legal/
+|   |-- cookies.md
+|   |-- privacy.md
+|   |-- refunds.md
+|   `-- terms.md
 |-- references/
 |   |-- citation.bib
 |   |-- dashboard_schema.md
@@ -86,6 +92,7 @@ All paths originate from the project root directory:
 |           |-- visualize_subcellular.py
 |           `-- visualize_tissue_ihc.py
 `-- tests/
+    |-- test_security_and_a11y.py
     `-- test_skill.py
 ```
 
@@ -97,6 +104,7 @@ This project is licensed under the **Apache License, Version 2.0**. The complete
 
 - **Software & Documentation License**: All Python scripts, HTML/CSS/JavaScript templates, JSON schemas, and Markdown documentation in this repository are distributed under the Apache License 2.0 ([LICENSE](LICENSE)).
 - **Upstream Reference Data Attribution**: Data retrieved from the Human Protein Atlas (`https://www.proteinatlas.org/`) is governed by the Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0) license (`https://www.proteinatlas.org/about/licence`), registered in [SKILL_LICENSES.md](SKILL_LICENSES.md) and verified at runtime via `.licenses/human_protein_atlas_database_visualize_LICENSE.txt`.
+- **Security Audit & Draft Compliance Templates**: Security and accessibility audit results are documented in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). Draft legal disclosure templates requiring legal review are provided in `legal/` ([privacy.md](legal/privacy.md), [terms.md](legal/terms.md), [refunds.md](legal/refunds.md), [cookies.md](legal/cookies.md)).
 
 ---
 

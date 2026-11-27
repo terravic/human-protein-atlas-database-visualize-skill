@@ -102,7 +102,9 @@ BUILD-NOTES.md
 *.out
 *.log
 dashboards/*.html
+/output/
 .cache/
+.pytest_cache/
 .coverage
 .coverage.*
 htmlcov/

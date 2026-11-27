@@ -70,9 +70,7 @@ def run_pipeline(
         target_gene = resolved.get("gene_symbol", gene.upper())
         (out_dir / "resolved_id.json").write_text(json.dumps(resolved, indent=2) + "\n", encoding="utf-8")
     else:
-        target_ensembl = str(ensembl_id).strip().upper()
-        if not target_ensembl.startswith("ENSG"):
-            raise ValueError(f"Invalid Ensembl ID '{target_ensembl}'. Must begin with 'ENSG'.")
+        target_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id))
         target_gene = target_ensembl
 
     # Step 3: Fetch full atlas entry

@@ -22,6 +22,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -29,6 +30,11 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional
+
+try:
+    import defusedxml.ElementTree as SAFE_ET  # type: ignore
+except ImportError:
+    SAFE_ET = ET
 
 logging.basicConfig(
     level=logging.INFO,
@@ -42,6 +48,10 @@ SAMPLE_DATA_DIR = SKILL_DIR / "sample_data"
 HPA_SEARCH_URL = "https://www.proteinatlas.org/api/search_download.php"
 HPA_XML_URL_TEMPLATE = "https://www.proteinatlas.org/{ensembl_id}.xml"
 DEFAULT_COLUMNS = "g,eg,gs,gd,up,scl,scml,scal,pc,ccdp,ectissue,rnats,rnatd,rnatss"
+ENSEMBL_ID_RE = re.compile(r"^ENSG\d{11}$")
+ALLOWED_HPA_HOSTS = frozenset({"www.proteinatlas.org", "proteinatlas.org"})
+MAX_RESPONSE_BYTES = 25 * 1024 * 1024
+XML_DANGEROUS_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 MOCK_GENE_MAP: Dict[str, str] = {
     "TP53": "ENSG00000141510",
@@ -102,18 +112,34 @@ def verify_license_guard() -> Path:
     return primary_license_file
 
 
+def _validate_ensembl_id(ensembl_id: str) -> str:
+    """Validate canonical human Ensembl gene ID format (ENSG followed by 11 digits)."""
+    clean_id = (ensembl_id or "").strip().upper()
+    if not ENSEMBL_ID_RE.match(clean_id):
+        raise ValueError(
+            f"Invalid Ensembl ID '{ensembl_id}'. Expected canonical format 'ENSG' followed by 11 digits."
+        )
+    return clean_id
+
+
+def _validate_hpa_url(url: str) -> str:
+    """Ensure outbound HTTP calls use HTTPS and target allowlisted Human Protein Atlas hosts."""
+    parsed = urllib.parse.urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or hostname not in ALLOWED_HPA_HOSTS:
+        raise ValueError(
+            f"Disallowed target URL '{url}'. Only HTTPS requests to proteinatlas.org are permitted."
+        )
+    return url
+
+
 class RateLimitedHttpClient:
-    """HTTP client enforcing 2.0 QPS rate limiting with polite-http or stdlib fallback."""
+    """HTTP client enforcing 2.0 QPS rate limiting over verified HTTPS."""
 
     def __init__(self, qps: float = 2.0) -> None:
         self.min_interval = 1.0 / max(qps, 0.1)
         self._last_request_ts = 0.0
-        self._polite_client = None
-        try:
-            from polite_http.http_client import HttpClient  # type: ignore
-            self._polite_client = HttpClient(qps=qps)
-        except ImportError:
-            self._polite_client = None
+        self._ssl_context = ssl.create_default_context()
 
     def _throttle(self) -> None:
         elapsed = time.monotonic() - self._last_request_ts
@@ -122,27 +148,33 @@ class RateLimitedHttpClient:
         self._last_request_ts = time.monotonic()
 
     def get_text(self, url: str, timeout: float = 20.0, retries: int = 3) -> str:
-        """Execute a rate-limited HTTP GET request with exponential backoff."""
+        """Execute a rate-limited HTTPS GET request with exponential backoff."""
         verify_license_guard()
+        safe_url = _validate_hpa_url(url)
         last_err: Optional[Exception] = None
         for attempt in range(retries):
             self._throttle()
             try:
                 req = urllib.request.Request(
-                    url,
+                    safe_url,
                     headers={
                         "User-Agent": "human-protein-atlas-database-visualize/1.0 (Apache-2.0; Scientific Research)"
                     },
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return resp.read().decode("utf-8")
+                with urllib.request.urlopen(req, timeout=timeout, context=self._ssl_context) as resp:
+                    raw_bytes = resp.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw_bytes) > MAX_RESPONSE_BYTES:
+                        raise ValueError(
+                            f"Response from {safe_url} exceeded maximum allowed size of {MAX_RESPONSE_BYTES} bytes."
+                        )
+                    return raw_bytes.decode("utf-8")
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
                 last_err = exc
                 wait_time = (2 ** attempt) * 0.5
-                logger.warning("Request to %s failed (attempt %d/%d): %s", url, attempt + 1, retries, exc)
+                logger.warning("Request to %s failed (attempt %d/%d): %s", safe_url, attempt + 1, retries, exc)
                 time.sleep(wait_time)
         raise RuntimeError(
-            f"Failed to retrieve URL {url} after {retries} attempts: {last_err}. "
+            f"Failed to retrieve URL {safe_url} after {retries} attempts: {last_err}. "
             "Use --mock for offline deterministic execution."
         )
 
@@ -168,7 +200,7 @@ def resolve_ensembl_id(gene_symbol: str, mock: bool = False, client: Optional[Ra
     if not symbol:
         raise ValueError("Gene symbol must be a non-empty string.")
 
-    if re.match(r"^ENSG\d{11}$", symbol):
+    if ENSEMBL_ID_RE.match(symbol):
         return {
             "gene_symbol": symbol,
             "ensembl_id": symbol,
@@ -228,9 +260,7 @@ def get_tissue_expression(
 ) -> Dict[str, Any]:
     """Retrieve normal human tissue immunohistochemistry (IHC) expression levels."""
     verify_license_guard()
-    clean_id = (ensembl_id or "").strip().upper()
-    if not clean_id.startswith("ENSG"):
-        raise ValueError(f"Invalid Ensembl ID '{ensembl_id}'. Expected format starting with 'ENSG'.")
+    clean_id = _validate_ensembl_id(ensembl_id)
 
     if mock:
         prefix = _select_mock_prefix(clean_id)
@@ -238,7 +268,8 @@ def get_tissue_expression(
         data["ensembl_id"] = clean_id
     else:
         http = client or RateLimitedHttpClient(qps=2.0)
-        xml_text = http.get_text(HPA_XML_URL_TEMPLATE.format(ensembl_id=clean_id))
+        encoded_id = urllib.parse.quote(clean_id, safe="")
+        xml_text = http.get_text(HPA_XML_URL_TEMPLATE.format(ensembl_id=encoded_id))
         data = _parse_xml_tissue_expression(xml_text, clean_id)
 
     if tissues:
@@ -254,8 +285,13 @@ def get_tissue_expression(
 
 
 def _parse_xml_tissue_expression(xml_text: str, ensembl_id: str) -> Dict[str, Any]:
-    """Parse <tissueExpression technology='IHC'> and <verification> from HPA XML."""
-    root = ET.fromstring(xml_text)
+    """Parse <tissueExpression technology='IHC'> and <verification> from HPA XML safely."""
+    if len(xml_text.encode("utf-8", errors="ignore")) > MAX_RESPONSE_BYTES:
+        raise ValueError(f"XML payload exceeds maximum allowed size of {MAX_RESPONSE_BYTES} bytes.")
+    if XML_DANGEROUS_DECL_RE.search(xml_text):
+        raise ValueError("XML payload contains disallowed DTD or ENTITY declarations.")
+
+    root = SAFE_ET.fromstring(xml_text)
     gene_name_el = root.find(".//name")
     gene_symbol = gene_name_el.text.strip() if (gene_name_el is not None and gene_name_el.text) else ensembl_id
 
@@ -301,9 +337,7 @@ def get_subcellular_location(
 ) -> Dict[str, Any]:
     """Retrieve subcellular organelle localization arrays (main and additional)."""
     verify_license_guard()
-    clean_id = (ensembl_id or "").strip().upper()
-    if not clean_id.startswith("ENSG"):
-        raise ValueError(f"Invalid Ensembl ID '{ensembl_id}'. Expected format starting with 'ENSG'.")
+    clean_id = _validate_ensembl_id(ensembl_id)
 
     if mock:
         prefix = _select_mock_prefix(clean_id)
@@ -362,9 +396,7 @@ def get_atlas_entry(
 ) -> Dict[str, Any]:
     """Retrieve full multi-column HPA atlas metadata entry and verification status."""
     verify_license_guard()
-    clean_id = (ensembl_id or "").strip().upper()
-    if not clean_id.startswith("ENSG"):
-        raise ValueError(f"Invalid Ensembl ID '{ensembl_id}'. Expected format starting with 'ENSG'.")
+    clean_id = _validate_ensembl_id(ensembl_id)
 
     if mock:
         prefix = _select_mock_prefix(clean_id)

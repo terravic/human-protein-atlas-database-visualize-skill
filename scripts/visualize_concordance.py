@@ -150,34 +150,34 @@ def render_concordance_html(concordance: Dict[str, Any]) -> str:
     """Render a flat single-level bento 2x2 RNA-vs-Protein Concordance Quadrant summary block."""
     q_counts = concordance.get("quadrant_counts", {})
     score = concordance.get("concordance_score", 0.0)
-    cls_label = html.escape(str(concordance.get("concordance_classification", "")))
-    rel = html.escape(str(concordance.get("reliability", "Approved")))
+    cls_label = html.escape(str(concordance.get("concordance_classification", "")), quote=True)
+    rel = html.escape(str(concordance.get("reliability", "Approved")), quote=True)
 
     return f"""<div class="concordance-matrix-card dashboard-card p-5">
   <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b" style="border-color: var(--border-color);">
     <div>
       <h3 class="text-base font-bold" style="color: var(--text-primary); margin:0;">RNA-Seq (nTPM) vs. IHC Protein Concordance Matrix</h3>
-      <p class="text-xs mt-1" style="color: var(--text-secondary); margin-bottom:0;">HPA Verification Status: <span id="conc-card-reliability" class="font-mono font-semibold" style="color: #059669;">{rel}</span></p>
+      <p class="text-xs mt-1" style="color: var(--text-secondary); margin-bottom:0;">HPA Verification Status: <span id="conc-card-reliability" class="font-mono font-semibold" style="color: var(--text-emerald, #047857);">[{rel.upper()}] {rel}</span></p>
     </div>
-    <div id="conc-card-score-badge" class="px-3 py-1 rounded text-xs font-mono font-bold" style="border: 1px solid #059669; color: #059669;">
-      Concordance Score: {score:.2f} ({cls_label})
+    <div id="conc-card-score-badge" class="px-3 py-1 rounded text-xs font-mono font-bold" style="border: 1px solid var(--text-emerald, #047857); color: var(--text-emerald, #047857);">
+      Concordance Score: {score:.2f} [{cls_label.upper()}]
     </div>
   </div>
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
     <div class="pt-1">
-      <div class="text-xs font-bold uppercase tracking-wider" style="color: #059669;">Concordant High (RNA &gt;= 10 nTPM &amp; IHC)</div>
+      <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-emerald, #047857);">[CONCORDANT HIGH] RNA &gt;= 10 nTPM &amp; IHC</div>
       <div id="conc-q-high" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Concordant High", 0)} tissues</div>
     </div>
     <div class="pt-1">
-      <div class="text-xs font-bold uppercase tracking-wider" style="color: #D97706;">High Protein Stability (RNA &lt; 10 nTPM)</div>
+      <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-amber, #B45309);">[STABILITY] High Protein (RNA &lt; 10 nTPM)</div>
       <div id="conc-q-stability" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("High Protein Stability / Secretion", 0)} tissues</div>
     </div>
     <div class="pt-1">
-      <div class="text-xs font-bold uppercase tracking-wider" style="color: #0D9488;">Concordant Low / Absent</div>
+      <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-teal, #0F766E);">[CONCORDANT LOW] Low / Absent</div>
       <div id="conc-q-low" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Concordant Low/Absent", 0)} tissues</div>
     </div>
     <div class="pt-1">
-      <div class="text-xs font-bold uppercase tracking-wider" style="color: #E11D48;">Potential Translational Repression</div>
+      <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-rose, #BE123C);">[REPRESSION] Potential Translational Repression</div>
       <div id="conc-q-repression" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Potential Translational Repression", 0)} tissues</div>
     </div>
   </div>

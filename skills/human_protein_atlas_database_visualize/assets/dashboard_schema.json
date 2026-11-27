@@ -15,18 +15,34 @@
     "pathology_summary"
   ],
   "properties": {
-    "gene_symbol": {"type": "string"},
+    "gene_symbol": {"type": "string", "minLength": 1, "maxLength": 64},
     "ensembl_id": {"type": "string", "pattern": "^ENSG[0-9]+$"},
     "uniprot_id": {"type": "string"},
     "gene_description": {"type": "string"},
     "gene_synonyms": {"type": "array", "items": {"type": "string"}},
+    "protein_classes": {"type": "array", "items": {"type": "string"}},
+    "rna_tissue_specificity": {"type": "string"},
+    "rna_tissue_distribution": {"type": "string"},
     "validation_status": {"type": "string"},
+    "system_theme": {"type": "string", "enum": ["light", "dark"]},
     "rna_protein_agreement": {
       "type": "object",
       "required": ["reliability", "description"],
       "properties": {
         "reliability": {"type": "string"},
         "description": {"type": "string"}
+      }
+    },
+    "pipeline_provenance": {
+      "type": "object",
+      "properties": {
+        "input_gene_symbol": {"type": "string"},
+        "input_ensembl_id": {"type": "string"},
+        "tissues_evaluated": {"type": "integer", "minimum": 0},
+        "organ_systems_mapped": {"type": "integer", "minimum": 0},
+        "subcellular_compartments_mapped": {"type": "integer", "minimum": 0},
+        "rate_limit_policy": {"type": "string"},
+        "host_system_theme": {"type": "string", "enum": ["light", "dark"]}
       }
     },
     "subcellular_summary": {
@@ -36,7 +52,22 @@
         "main_locations": {"type": "array", "items": {"type": "string"}},
         "additional_locations": {"type": "array", "items": {"type": "string"}},
         "locations_all": {"type": "array", "items": {"type": "string"}},
-        "active_organelle_ids": {"type": "array", "items": {"type": "string"}}
+        "active_organelle_ids": {"type": "array", "items": {"type": "string"}},
+        "annotations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "localization_type": {"type": "string"},
+              "go_id": {"type": "string"},
+              "category": {"type": "string"},
+              "svg_element_id": {"type": "string"},
+              "color": {"type": "string"},
+              "description": {"type": "string"}
+            }
+          }
+        }
       }
     },
     "tissue_ihc_summary": {
@@ -48,15 +79,37 @@
         "low_expression_count",
         "not_detected_count",
         "organ_systems"
-      ]
+      ],
+      "properties": {
+        "total_tissues_profiled": {"type": "integer", "minimum": 0},
+        "high_expression_count": {"type": "integer", "minimum": 0},
+        "medium_expression_count": {"type": "integer", "minimum": 0},
+        "low_expression_count": {"type": "integer", "minimum": 0},
+        "not_detected_count": {"type": "integer", "minimum": 0},
+        "organ_systems": {"type": "object"},
+        "organ_system_scores": {"type": "object"},
+        "ranked_organ_systems": {"type": "array", "items": {"type": "object"}}
+      }
     },
     "concordance_summary": {
       "type": "object",
-      "required": ["concordance_score", "concordance_classification", "discordant_tissues"]
+      "required": ["concordance_score", "concordance_classification", "discordant_tissues"],
+      "properties": {
+        "concordance_score": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "concordance_classification": {"type": "string"},
+        "quadrant_counts": {"type": "object"},
+        "discordant_tissues": {"type": "array", "items": {"type": "object"}},
+        "tissue_points": {"type": "array", "items": {"type": "object"}}
+      }
     },
     "pathology_summary": {
       "type": "object",
-      "required": ["prognostic_status", "cancer_types_summary"]
+      "required": ["prognostic_status", "cancer_types_summary"],
+      "properties": {
+        "prognostic_status": {"type": "string"},
+        "cancer_types_summary": {"type": "string"},
+        "cancer_types": {"type": "array", "items": {"type": "object"}}
+      }
     }
   }
 }
