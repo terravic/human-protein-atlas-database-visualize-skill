@@ -376,6 +376,23 @@
       transform: translateY(-1px);
       border-color: var(--text-primary);
     }
+    .subcell-callout .callout-pill-bg {
+      transition: stroke-width 0.15s ease, fill-opacity 0.15s ease;
+    }
+    .subcell-callout:hover .callout-pill-bg {
+      stroke-width: 2px;
+      fill-opacity: 1;
+    }
+    .subcell-go-sublabel {
+      opacity: 0.58;
+      transition: opacity 0.15s ease;
+    }
+    .subcell-lod-overview .subcell-go-sublabel {
+      opacity: 0;
+    }
+    .subcell-lod-detailed .subcell-go-sublabel {
+      opacity: 1;
+    }
   </style>
 </head>
 <body>
@@ -529,7 +546,7 @@
               <div>
                 <h2 class="text-xl" style="margin:0;">Structural Data Diagram</h2>
                 <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-                  3D spatial organelle &amp; molecular compartment geometry with WebGL context detection and deterministic software projection fallback.
+                  Volumetric 3D spatial organelle &amp; organ-network geometry with adaptive zoom labels and collision avoidance. Drag to rotate, scroll to zoom.
                 </p>
               </div>
               <div class="flex items-center gap-2 flex-wrap text-xs">
@@ -539,20 +556,28 @@
                 <button id="btn-3d-mode-network" type="button" onclick="set3DPhysicsMode('NETWORK')" class="control-btn">
                   3D Organ Network
                 </button>
+                <button type="button" onclick="zoom3DCamera(1.2)" class="control-btn font-mono" aria-label="Zoom in 3D view">Zoom +</button>
+                <button type="button" onclick="zoom3DCamera(0.84)" class="control-btn font-mono" aria-label="Zoom out 3D view">Zoom -</button>
                 <button id="btn-3d-pause" type="button" onclick="toggle3DPhysicsPause()" class="control-btn">
                   Pause
                 </button>
                 <button type="button" onclick="reset3DCamera()" class="control-btn">
                   Reset Camera
                 </button>
+                <label for="lod-select-3d" class="sr-only">3D Label Density</label>
+                <select id="lod-select-3d" aria-label="3D Label Density" onchange="set3DLodMode(this.value)" class="control-btn font-mono">
+                  <option value="AUTO">Labels: Auto LOD</option>
+                  <option value="MINIMAL">Labels: Minimal</option>
+                  <option value="ALL">Labels: All</option>
+                </select>
               </div>
             </div>
 
             <div class="relative mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-              <svg id="hpa-3d-physics-viewport" role="img" aria-label="3D Structural Data Diagram Viewport" viewBox="0 0 760 420" class="w-full h-auto cursor-grab block select-none" style="height: 390px; background: transparent;"></svg>
+              <svg id="hpa-3d-physics-viewport" role="img" aria-label="3D Structural Data Diagram Viewport" viewBox="0 0 840 480" class="w-full h-auto cursor-grab block select-none" style="height: 450px; background: transparent;"></svg>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 border-t font-mono" style="border-color: var(--border-color); background-color: var(--bg-surface); color: var(--text-secondary);">
                 <span id="viewport-3d-mode-caption">Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)</span>
-                <span>Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose | [MED] Amber</span>
+                <span id="viewport-3d-lod-readout">Zoom: 100% | LOD: Standard | Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose</span>
               </div>
             </div>
           </div>
@@ -566,7 +591,7 @@
                 <div id="phys-insp-title" class="text-2xl serif-display mt-0.5">Nucleoplasm</div>
                 <div id="phys-insp-subtitle" class="text-xs font-mono mt-0.5" style="color: var(--text-secondary);">Gene: TP53 (ENSG00000141510)</div>
                 <p id="phys-insp-details" class="text-xs mt-2" style="color: var(--text-secondary); margin-bottom:0;">
-                  Select any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.
+                  Select or hover any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.
                 </p>
               </div>
 
@@ -598,17 +623,24 @@
             <div>
               <h2 class="text-xl" style="margin:0;">Interactive Relationship Node Map</h2>
               <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-                Deterministic bipartite relationship topology coupling TP53 across 10 anatomical organ systems and 44 human tissues. Drag to pan, scroll to zoom.
+                Proportional sector-allocated topology coupling TP53 across 10 anatomical organ systems and 44 human tissues. Drag to pan, scroll to zoom, hover a hub or tissue to isolate its branch.
               </p>
             </div>
-            <div class="flex items-center gap-2 text-xs font-mono">
+            <div class="flex items-center gap-2 flex-wrap text-xs font-mono">
+              <span id="nodemap-lod-readout" class="px-2 py-1 rounded border" style="border-color: var(--border-color); color: var(--text-secondary);">Zoom: 100% | LOD: Standard</span>
               <button type="button" onclick="zoomNodeMap(1.2)" class="control-btn">Zoom +</button>
               <button type="button" onclick="zoomNodeMap(0.84)" class="control-btn">Zoom -</button>
               <button type="button" onclick="resetNodeMap()" class="control-btn">Reset Pan/Zoom</button>
+              <label for="lod-select-nodemap" class="sr-only">Node Map Label Density</label>
+              <select id="lod-select-nodemap" aria-label="Node Map Label Density" onchange="setNodeMapLodMode(this.value)" class="control-btn font-mono">
+                <option value="AUTO">Labels: Auto LOD</option>
+                <option value="MINIMAL">Labels: Minimal</option>
+                <option value="ALL">Labels: All</option>
+              </select>
             </div>
           </div>
           <div class="mt-3 rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-            <svg id="hpa-relationship-node-map" role="img" aria-label="Interactive Bipartite Relationship Node Map" viewBox="0 0 1120 400" class="w-full h-auto cursor-grab block select-none" style="height: 360px; background: transparent;"></svg>
+            <svg id="hpa-relationship-node-map" role="img" aria-label="Interactive Bipartite Relationship Node Map" viewBox="0 0 1240 680" class="w-full h-auto cursor-grab block select-none" style="height: 580px; background: transparent;"></svg>
           </div>
         </div>
       </section>
@@ -620,122 +652,253 @@
             <div class="flex items-center justify-between pb-3 mb-3 border-b flex-wrap gap-2" style="border-color: var(--border-color);">
               <div>
                 <h2 class="text-xl" style="margin:0;">Eukaryotic Subcellular Organelle Schematic</h2>
-                <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover, click, or focus and press Enter on any cellular compartment to inspect Gene Ontology (GO) terms and localization status.</p>
+                <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover, click, or focus and press Enter on any cellular compartment or margin callout. Scroll or use controls to zoom for crisp GO details.</p>
               </div>
-              <div class="flex items-center gap-3 text-xs font-mono">
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-teal);"></span> [MAIN] Solid</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-indigo); border: 1px dashed var(--text-primary);"></span> [ADDITIONAL] Dashed</span>
+              <div class="flex items-center gap-2 flex-wrap text-xs font-mono">
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-teal);"></span> [MAIN]</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded inline-block" style="background-color: var(--viz-indigo); border: 1px dashed var(--text-primary);"></span> [ADD]</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border inline-block" style="border-color: var(--control-border);"></span> [INACTIVE]</span>
+                <span id="subcell-lod-readout" class="px-2 py-0.5 rounded border" style="border-color: var(--border-color); color: var(--text-secondary);">Zoom: 100%</span>
+                <button type="button" onclick="zoomSubcellSvg(1.2)" class="control-btn">Zoom +</button>
+                <button type="button" onclick="zoomSubcellSvg(0.84)" class="control-btn">Zoom -</button>
+                <button type="button" onclick="resetSubcellSvg()" class="control-btn">Reset</button>
               </div>
             </div>
-            <div id="subcellular-svg-container">
+            <div id="subcellular-svg-container" class="rounded border overflow-hidden cursor-grab" style="border-color: var(--border-color);">
               <div class="subcellular-schematic-wrapper relative w-full">
-  <svg viewBox="0 0 820 520" class="w-full h-auto select-none" role="img" aria-label="Interactive Human Eukaryotic Cell Organelle Schematic">
-    <!-- Extracellular / Secreted Zone -->
-    <g id="cell-organelle-secreted" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Secreted (GO:0005576) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Secreted" data-go="GO:0005576" data-type="Not Detected" data-color="#059669" data-description="Proteins actively exported into the extracellular space.">
-      <rect x="16" y="16" width="135" height="44" rx="6" />
-      <text x="83" y="42" text-anchor="middle" font-size="11" fill="currentColor" class="pointer-events-none font-medium">Secreted Space</text>
-    </g>
+  <svg id="hpa-subcellular-schematic-svg" viewBox="0 0 960 600" class="w-full h-auto select-none block" role="img" aria-label="Interactive Human Eukaryotic Cell Organelle Schematic">
+    <defs>
+      <radialGradient id="subcell-main-grad" cx="34%" cy="30%" r="72%">
+        <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.95" />
+        <stop offset="55%" stop-color="#0D9488" stop-opacity="0.82" />
+        <stop offset="100%" stop-color="#0F766E" stop-opacity="0.92" />
+      </radialGradient>
+      <radialGradient id="subcell-add-grad" cx="34%" cy="30%" r="72%">
+        <stop offset="0%" stop-color="#818CF8" stop-opacity="0.90" />
+        <stop offset="55%" stop-color="#4F46E5" stop-opacity="0.72" />
+        <stop offset="100%" stop-color="#3730A3" stop-opacity="0.85" />
+      </radialGradient>
+      <radialGradient id="subcell-inactive-grad" cx="35%" cy="28%" r="75%">
+        <stop offset="0%" stop-color="var(--bg-surface, #FFFFFF)" stop-opacity="0.85" />
+        <stop offset="100%" stop-color="var(--organelle-inactive-fill, #FAFAF9)" stop-opacity="0.55" />
+      </radialGradient>
+      <radialGradient id="subcell-cyto-depth" cx="46%" cy="44%" r="58%">
+        <stop offset="0%" stop-color="#0D9488" stop-opacity="0.06" />
+        <stop offset="70%" stop-color="#4F46E5" stop-opacity="0.03" />
+        <stop offset="100%" stop-color="#0D9488" stop-opacity="0.09" />
+      </radialGradient>
+      <filter id="subcell-active-glow" x="-18%" y="-18%" width="136%" height="136%">
+        <feGaussianBlur stdDeviation="3.2" result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
 
-    <!-- Plasma Membrane (Outer Bilayer Boundary) -->
-    <path d="M 160,95 C 260,35 580,35 670,100 C 755,160 760,355 665,425 C 565,495 255,495 155,420 C 70,355 65,155 160,95 Z"
-          id="cell-organelle-plasma-membrane" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Plasma membrane (GO:0005886) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Plasma membrane" data-go="GO:0005886" data-type="Not Detected" data-color="#0D9488" data-description="Phospholipid bilayer bounding the outer boundary of the cell." />
+    <g id="subcell-pan-zoom-group">
+      <!-- Extracellular / Secreted Exocytosis Zone -->
+      <g id="cell-organelle-secreted" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Secreted (GO:0005576) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Secreted" data-go="GO:0005576" data-type="Not Detected" data-color="#059669" data-description="Proteins actively exported into the extracellular space.">
+        <path d="M 206,36 C 238,18 292,18 326,40 C 334,46 330,74 316,78 C 282,66 238,70 212,84 C 198,74 196,46 206,36 Z" />
+        <circle cx="242" cy="52" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" class="pointer-events-none" />
+        <circle cx="268" cy="44" r="4.5" fill="none" stroke="currentColor" stroke-width="1.3" class="pointer-events-none" />
+        <circle cx="294" cy="54" r="5" fill="none" stroke="currentColor" stroke-width="1.3" class="pointer-events-none" />
+        <path d="M 264,74 Q 266,60 268,52" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5,2" class="pointer-events-none" />
+      </g>
 
-    <!-- Cell Junctions (Lateral Membrane Plaques) -->
-    <g id="cell-organelle-cell-junctions" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Cell junctions (GO:0030054) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Cell junctions" data-go="GO:0030054" data-type="Not Detected" data-color="#0D9488" data-description="Multiprotein complexes anchoring adjacent cells or linking cells to the extracellular matrix.">
-      <rect x="102" y="215" width="14" height="36" rx="4" />
-      <rect x="102" y="265" width="14" height="36" rx="4" />
-      <rect x="712" y="225" width="14" height="36" rx="4" />
-      <rect x="712" y="275" width="14" height="36" rx="4" />
-    </g>
+      <!-- Plasma Membrane (Double Phospholipid Bilayer Outer Envelope) -->
+      <g id="cell-organelle-plasma-membrane" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Plasma membrane (GO:0005886) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Plasma membrane" data-go="GO:0005886" data-type="Not Detected" data-color="#0D9488" data-description="Phospholipid bilayer bounding the outer boundary of the cell.">
+        <path d="M 272,112 C 344,72 596,68 676,118 C 742,160 756,238 748,322 C 740,410 704,480 628,512 C 544,548 394,548 312,508 C 238,472 212,396 214,306 C 216,222 224,142 272,112 Z" />
+        <path d="M 280,120 C 348,82 590,78 668,126 C 730,166 744,240 736,320 C 728,404 694,470 622,501 C 542,536 398,536 318,498 C 248,464 224,392 226,306 C 228,226 236,148 280,120 Z"
+              fill="none" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4,3" class="pointer-events-none" />
+      </g>
 
-    <!-- Cytosol (Interior Cytoplasmic Matrix) -->
-    <path d="M 176,110 C 268,54 568,54 652,115 C 730,170 735,345 648,408 C 555,474 265,474 172,404 C 92,344 88,165 176,110 Z"
-          id="cell-organelle-cytosol" class="organelle-node organelle-active-additional" tabindex="0" role="button" aria-label="Cytosol (GO:0005829) [ADDITIONAL]" fill="#4F46E5" fill-opacity="0.48" stroke="#4F46E5" stroke-width="2" stroke-dasharray="6,4" data-name="Cytosol" data-go="GO:0005829" data-type="Additional" data-color="#4F46E5" data-description="Fluid component of the cytoplasm excluding membrane-bound organelles." />
+      <!-- Cytosol (Shaded Cytoplasmic Matrix) -->
+      <g id="cell-organelle-cytosol" class="organelle-node organelle-active-additional" tabindex="0" role="button" aria-label="Cytosol (GO:0005829) [ADDITIONAL]" fill="url(#subcell-add-grad)" fill-opacity="0.62" stroke="#4F46E5" stroke-width="2.1" stroke-dasharray="6,3.5" filter="url(#subcell-active-glow)" data-name="Cytosol" data-go="GO:0005829" data-type="Additional" data-color="#4F46E5" data-description="Fluid component of the cytoplasm excluding membrane-bound organelles.">
+        <path d="M 284,124 C 350,88 588,84 664,130 C 724,168 738,242 730,318 C 722,400 688,464 618,495 C 540,528 400,528 322,492 C 254,458 232,388 234,306 C 236,230 242,152 284,124 Z" />
+        <path d="M 284,124 C 350,88 588,84 664,130 C 724,168 738,242 730,318 C 722,400 688,464 618,495 C 540,528 400,528 322,492 C 254,458 232,388 234,306 C 236,230 242,152 284,124 Z"
+              fill="url(#subcell-cyto-depth)" stroke="none" class="pointer-events-none" />
+      </g>
 
-    <!-- Actin Filaments & Cytoskeleton Tracks -->
-    <g id="cell-organelle-actin" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Actin filaments (GO:0015629) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Actin filaments" data-go="GO:0015629" data-type="Not Detected" data-color="#4F46E5" data-description="Linear microfilaments providing structural support and cell motility.">
-      <path d="M 185,155 Q 250,130 320,145" fill="none" stroke-width="3" />
-      <path d="M 195,380 Q 280,410 370,395" fill="none" stroke-width="3" />
-    </g>
+      <!-- Cell Junctions (Desmosome / Tight-Junction Transmembrane Plaques) -->
+      <g id="cell-organelle-cell-junctions" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Cell junctions (GO:0030054) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Cell junctions" data-go="GO:0030054" data-type="Not Detected" data-color="#0D9488" data-description="Multiprotein complexes anchoring adjacent cells or linking cells to the extracellular matrix.">
+        <rect x="208" y="294" width="22" height="32" rx="4" />
+        <line x1="204" y1="302" x2="234" y2="302" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <line x1="204" y1="310" x2="234" y2="310" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <line x1="204" y1="318" x2="234" y2="318" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <rect x="209" y="336" width="22" height="28" rx="4" />
+        <line x1="205" y1="345" x2="235" y2="345" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <line x1="205" y1="355" x2="235" y2="355" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <rect x="730" y="286" width="22" height="32" rx="4" />
+        <line x1="726" y1="296" x2="756" y2="296" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+        <line x1="726" y1="308" x2="756" y2="308" stroke="currentColor" stroke-width="1.4" class="pointer-events-none" />
+      </g>
 
-    <!-- Microtubules -->
-    <g id="cell-organelle-microtubules" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Microtubules (GO:0005874) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Microtubules" data-go="GO:0005874" data-type="Not Detected" data-color="#0D9488" data-description="Tubular polymers of alpha- and beta-tubulin forming the intracellular transport network.">
-      <line x1="485" y1="195" x2="620" y2="140" stroke-width="2.5" />
-      <line x1="485" y1="195" x2="645" y2="235" stroke-width="2.5" />
-      <line x1="485" y1="195" x2="595" y2="335" stroke-width="2.5" />
-    </g>
+      <!-- Actin Filaments (Cross-linked Cortical Actin Mesh) -->
+      <g id="cell-organelle-actin" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Actin filaments (GO:0015629) [NOT DETECTED]" fill="none" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Actin filaments" data-go="GO:0015629" data-type="Not Detected" data-color="#4F46E5" data-description="Linear microfilaments providing structural support and cell motility.">
+        <path d="M 262,188 Q 312,150 378,136" fill="none" stroke-width="2.4" />
+        <path d="M 256,204 Q 316,162 390,148" fill="none" stroke-width="1.6" stroke-dasharray="5,3" />
+        <path d="M 284,458 Q 376,506 488,504" fill="none" stroke-width="2.4" />
+        <path d="M 304,446 Q 388,492 496,490" fill="none" stroke-width="1.6" stroke-dasharray="5,3" />
+        <path d="M 604,116 Q 664,136 704,196" fill="none" stroke-width="2.0" />
+      </g>
 
-    <!-- Endoplasmic Reticulum (Perinuclear Cisternae Network) -->
-    <path d="M 225,195 C 200,225 200,295 228,325 C 245,342 268,335 262,315 C 242,290 242,230 264,205 Z"
-          id="cell-organelle-er" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Endoplasmic reticulum (GO:0005783) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Endoplasmic reticulum" data-go="GO:0005783" data-type="Not Detected" data-color="#D97706" data-description="Network of interconnected tubules involved in protein synthesis and lipid metabolism." />
+      <!-- Microtubules (Curved Radial Transport Tracks from Centrosome) -->
+      <g id="cell-organelle-microtubules" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Microtubules (GO:0005874) [NOT DETECTED]" fill="none" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Microtubules" data-go="GO:0005874" data-type="Not Detected" data-color="#0D9488" data-description="Tubular polymers of alpha- and beta-tubulin forming the intracellular transport network.">
+        <path d="M 544,208 Q 598,154 662,134" fill="none" stroke-width="2.2" />
+        <path d="M 544,208 Q 624,202 710,234" fill="none" stroke-width="2.2" />
+        <path d="M 544,208 Q 624,264 704,316" fill="none" stroke-width="2.0" />
+        <path d="M 544,208 Q 596,330 644,448" fill="none" stroke-width="2.0" />
+        <path d="M 544,208 Q 492,150 442,108" fill="none" stroke-width="1.8" />
+      </g>
 
-    <!-- Nuclear Membrane -->
-    <ellipse cx="355" cy="260" rx="108" ry="92"
-             id="cell-organelle-nuclear-membrane" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear membrane (GO:0031965) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Nuclear membrane" data-go="GO:0031965" data-type="Not Detected" data-color="#0D9488" data-description="Double lipid bilayer enclosing the nucleus and separating it from the cytoplasm." />
+      <!-- Rough Endoplasmic Reticulum (Nested Perinuclear Cisternal Sheets + Ribosome Beads) -->
+      <g id="cell-organelle-er" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Endoplasmic reticulum (GO:0005783) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Endoplasmic reticulum" data-go="GO:0005783" data-type="Not Detected" data-color="#D97706" data-description="Network of interconnected tubules involved in protein synthesis and lipid metabolism.">
+        <path d="M 306,216 C 276,250 272,324 298,370 C 322,412 372,424 420,418 C 430,416 430,402 418,402 C 374,406 332,396 312,360 C 290,320 294,258 320,228 C 328,218 314,208 306,216 Z" />
+        <path d="M 284,234 C 254,274 252,344 282,390 C 310,432 362,444 412,438 C 422,436 420,424 408,424 C 364,428 320,418 296,380 C 270,340 272,278 298,244 C 304,236 290,226 284,234 Z" />
+        <path d="M 326,204 C 304,226 296,266 300,308 C 304,318 318,316 316,304 C 314,268 320,234 338,216 C 344,210 332,198 326,204 Z" />
+        <circle cx="292" cy="224" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="284" cy="240" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="278" cy="258" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="274" cy="276" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="273" cy="295" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="275" cy="314" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="279" cy="333" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="286" cy="352" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="296" cy="369" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="309" cy="384" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="325" cy="396" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="344" cy="404" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="364" cy="409" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="384" cy="411" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="404" cy="410" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="264" cy="256" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="259" cy="278" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="258" cy="300" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="261" cy="323" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="268" cy="345" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="278" cy="366" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="292" cy="385" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="310" cy="401" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="331" cy="413" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" /><circle cx="355" cy="421" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" />
+      </g>
 
-    <!-- Nucleoplasm -->
-    <ellipse cx="355" cy="260" rx="98" ry="82"
-             id="cell-organelle-nucleoplasm" class="organelle-node organelle-active-main" tabindex="0" role="button" aria-label="Nucleoplasm (GO:0005654) [MAIN]" fill="#0D9488" fill-opacity="0.72" stroke="#0D9488" stroke-width="2.5" data-name="Nucleoplasm" data-go="GO:0005654" data-type="Main" data-color="#0D9488" data-description="The portion of the cell nucleus containing chromatin and non-nucleolar components." />
+      <!-- Nuclear Membrane (Double Lipid Envelope + 12 Nuclear Pore Rosettes) -->
+      <g id="cell-organelle-nuclear-membrane" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear membrane (GO:0031965) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Nuclear membrane" data-go="GO:0031965" data-type="Not Detected" data-color="#0D9488" data-description="Double lipid bilayer enclosing the nucleus and separating it from the cytoplasm.">
+        <ellipse cx="420" cy="300" rx="112" ry="96" />
+        <ellipse cx="420" cy="300" rx="103" ry="87" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="5,3" class="pointer-events-none" />
+        <circle cx="525.8" cy="313.6" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="503.6" cy="356.8" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="459.1" cy="384.7" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="404.0" cy="390.0" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="353.3" cy="371.1" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="320.4" cy="333.2" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="314.2" cy="286.4" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="336.4" cy="243.2" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="380.9" cy="215.3" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="436.0" cy="210.0" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="486.7" cy="228.9" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" /><circle cx="519.6" cy="266.8" r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" />
+      </g>
 
-    <!-- Nucleoli -->
-    <circle cx="332" cy="248" r="26"
-            id="cell-organelle-nucleoli" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nucleoli (GO:0005730) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Nucleoli" data-go="GO:0005730" data-type="Not Detected" data-color="#4F46E5" data-description="Dense sub-nuclear organelle site of rRNA synthesis and ribosome biogenesis." />
+      <!-- Nucleoplasm (Shaded Nuclear Matrix + Coiled Chromatin Ribbons) -->
+      <g id="cell-organelle-nucleoplasm" class="organelle-node organelle-active-main" tabindex="0" role="button" aria-label="Nucleoplasm (GO:0005654) [MAIN]" fill="url(#subcell-main-grad)" fill-opacity="0.82" stroke="#0D9488" stroke-width="2.4" filter="url(#subcell-active-glow)" data-name="Nucleoplasm" data-go="GO:0005654" data-type="Main" data-color="#0D9488" data-description="The portion of the cell nucleus containing chromatin and non-nucleolar components.">
+        <ellipse cx="420" cy="300" rx="99" ry="83" />
+        <path d="M 346,276 C 368,244 412,240 436,264 C 460,288 492,262 502,292 C 510,318 476,348 444,334 C 412,320 384,358 352,334"
+              fill="none" stroke="currentColor" stroke-opacity="0.34" stroke-width="1.7" class="pointer-events-none" />
+        <path d="M 358,318 C 382,294 422,310 450,286 C 474,264 494,284 486,316"
+              fill="none" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.3" stroke-dasharray="3,2" class="pointer-events-none" />
+      </g>
 
-    <!-- Nuclear Speckles & Nuclear Bodies -->
-    <g id="cell-organelle-speckles" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear speckles (GO:0016607) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Nuclear speckles" data-go="GO:0016607" data-type="Not Detected" data-color="#0D9488" data-description="Nuclear domains enriched in pre-mRNA splicing factors.">
-      <circle cx="388" cy="230" r="9" />
-      <circle cx="408" cy="252" r="7" />
-      <circle cx="382" cy="285" r="8" />
-    </g>
-    <g id="cell-organelle-nuclear-bodies" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear bodies (GO:0016604) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Nuclear bodies" data-go="GO:0016604" data-type="Not Detected" data-color="#0D9488" data-description="Non-membrane-bound nuclear structures including PML and Cajal bodies.">
-      <circle cx="315" cy="295" r="7" />
-      <circle cx="352" cy="308" r="6" />
-    </g>
+      <!-- Nucleoli (Layered Fibrillar Center + Granular Rim) -->
+      <g id="cell-organelle-nucleoli" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nucleoli (GO:0005730) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Nucleoli" data-go="GO:0005730" data-type="Not Detected" data-color="#4F46E5" data-description="Dense sub-nuclear organelle site of rRNA synthesis and ribosome biogenesis.">
+        <circle cx="390" cy="284" r="27" />
+        <circle cx="386" cy="280" r="14" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.1" class="pointer-events-none" />
+        <circle cx="380" cy="274" r="4.5" fill="#FFFFFF" fill-opacity="0.38" stroke="none" class="pointer-events-none" />
+      </g>
 
-    <!-- Centrosome (MTOC) -->
-    <g id="cell-organelle-centrosome" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Centrosome (GO:0005813) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Centrosome" data-go="GO:0005813" data-type="Not Detected" data-color="#4F46E5" data-description="Main microtubule-organizing center of animal cells.">
-      <rect x="472" y="182" width="18" height="10" rx="3" transform="rotate(25 481 187)" />
-      <rect x="476" y="188" width="18" height="10" rx="3" transform="rotate(-65 485 193)" />
-    </g>
+      <!-- Nuclear Speckles (Multi-lobed Splicing Domains) -->
+      <g id="cell-organelle-speckles" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear speckles (GO:0016607) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Nuclear speckles" data-go="GO:0016607" data-type="Not Detected" data-color="#0D9488" data-description="Nuclear domains enriched in pre-mRNA splicing factors.">
+        <path d="M 446,256 C 454,248 466,252 465,262 C 464,271 452,274 445,268 C 440,264 441,259 446,256 Z" />
+        <path d="M 468,282 C 476,276 486,282 484,291 C 482,299 470,300 466,293 C 463,288 464,284 468,282 Z" />
+        <path d="M 444,316 C 453,310 464,315 462,325 C 460,333 448,335 442,328 C 438,323 439,318 444,316 Z" />
+      </g>
 
-    <!-- Golgi Apparatus -->
-    <g id="cell-organelle-golgi" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Golgi apparatus (GO:0005794) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Golgi apparatus" data-go="GO:0005794" data-type="Not Detected" data-color="#D97706" data-description="Membrane stacks modifying, sorting, and packaging proteins for secretion.">
-      <path d="M 505,255 Q 548,242 585,260 Q 548,272 505,255 Z" />
-      <path d="M 500,274 Q 548,260 592,280 Q 548,292 500,274 Z" />
-      <path d="M 508,293 Q 548,282 584,298 Q 548,308 508,293 Z" />
-    </g>
+      <!-- Nuclear Bodies (Double-Ringed PML & Cajal Bodies) -->
+      <g id="cell-organelle-nuclear-bodies" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Nuclear bodies (GO:0016604) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Nuclear bodies" data-go="GO:0016604" data-type="Not Detected" data-color="#0D9488" data-description="Non-membrane-bound nuclear structures including PML and Cajal bodies.">
+        <circle cx="372" cy="336" r="8.5" />
+        <circle cx="372" cy="336" r="4.0" fill="none" stroke="currentColor" stroke-width="1.0" class="pointer-events-none" />
+        <circle cx="412" cy="348" r="7.5" />
+        <circle cx="412" cy="348" r="3.4" fill="none" stroke="currentColor" stroke-width="1.0" class="pointer-events-none" />
+      </g>
 
-    <!-- Mitochondria -->
-    <g id="cell-organelle-mitochondria" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Mitochondria (GO:0005739) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Mitochondria" data-go="GO:0005739" data-type="Not Detected" data-color="#D97706" data-description="Double-membrane-bound energy producing organelle.">
-      <ellipse cx="555" cy="165" rx="36" ry="18" transform="rotate(-18 555 165)" />
-      <ellipse cx="545" cy="365" rx="38" ry="18" transform="rotate(15 545 365)" />
-    </g>
+      <!-- Centrosome (Orthogonal Striated Centriole Barrels + Pericentriolar Halo) -->
+      <g id="cell-organelle-centrosome" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Centrosome (GO:0005813) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Centrosome" data-go="GO:0005813" data-type="Not Detected" data-color="#4F46E5" data-description="Main microtubule-organizing center of animal cells.">
+        <circle cx="546" cy="206" r="22" fill-opacity="0.16" stroke-dasharray="3,2.5" />
+        <g transform="translate(542,200) rotate(24)">
+          <rect x="-12" y="-6" width="24" height="12" rx="3" />
+          <line x1="-8" y1="-3" x2="8" y2="-3" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+          <line x1="-8" y1="0" x2="8" y2="0" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+          <line x1="-8" y1="3" x2="8" y2="3" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+        </g>
+        <g transform="translate(551,212) rotate(-66)">
+          <rect x="-12" y="-6" width="24" height="12" rx="3" />
+          <line x1="-8" y1="-3" x2="8" y2="-3" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+          <line x1="-8" y1="0" x2="8" y2="0" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+          <line x1="-8" y1="3" x2="8" y2="3" stroke="currentColor" stroke-width="1" class="pointer-events-none" />
+        </g>
+      </g>
 
-    <!-- Vesicles -->
-    <g id="cell-organelle-vesicles" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Vesicles (GO:0031982) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Vesicles" data-go="GO:0031982" data-type="Not Detected" data-color="#059669" data-description="Small enclosed membrane spheres mediating intracellular transport.">
-      <circle cx="625" cy="285" r="11" />
-      <circle cx="652" cy="262" r="9" />
-      <circle cx="638" cy="318" r="10" />
-    </g>
+      <!-- Golgi Apparatus (5 Stacked Cis-to-Trans Fenestrated Cisternae + Budding Droplets) -->
+      <g id="cell-organelle-golgi" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Golgi apparatus (GO:0005794) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Golgi apparatus" data-go="GO:0005794" data-type="Not Detected" data-color="#D97706" data-description="Membrane stacks modifying, sorting, and packaging proteins for secretion.">
+        <path d="M 556,282 C 584,268 622,268 646,284 C 652,288 648,296 640,293 C 618,282 586,282 562,292 C 554,295 550,286 556,282 Z" />
+        <path d="M 548,298 C 582,282 628,282 656,300 C 662,304 658,313 649,309 C 624,296 584,296 554,308 C 546,311 542,302 548,298 Z" />
+        <path d="M 552,315 C 584,300 626,300 652,317 C 658,321 654,329 646,326 C 622,314 586,314 558,325 C 550,328 546,319 552,315 Z" />
+        <path d="M 560,332 C 586,320 622,320 644,334 C 650,338 646,345 638,342 C 618,332 588,332 566,341 C 558,344 554,335 560,332 Z" />
+        <path d="M 572,348 C 592,339 616,339 634,349 C 639,352 635,359 628,356 C 612,349 594,349 577,356 C 570,359 567,351 572,348 Z" />
+        <circle cx="662" cy="306" r="4.2" class="pointer-events-none" />
+        <circle cx="656" cy="326" r="3.6" class="pointer-events-none" />
+        <circle cx="646" cy="346" r="3.8" class="pointer-events-none" />
+      </g>
 
-    <!-- Lysosomes & Peroxisomes -->
-    <g id="cell-organelle-lysosomes" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Lysosomes (GO:0005764) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Lysosomes" data-go="GO:0005764" data-type="Not Detected" data-color="#E11D48" data-description="Acidic membrane-bound organelles containing hydrolytic enzymes for macromolecule degradation.">
-      <circle cx="245" cy="365" r="14" />
-    </g>
-    <g id="cell-organelle-peroxisomes" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Peroxisomes (GO:0005777) [NOT DETECTED]" fill="var(--organelle-inactive-fill, #FAFAF9)" fill-opacity="0.45" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.25" data-name="Peroxisomes" data-go="GO:0005777" data-type="Not Detected" data-color="#E11D48" data-description="Oxidative organelles involved in fatty acid beta-oxidation and reactive oxygen detoxification.">
-      <circle cx="285" cy="152" r="12" />
-    </g>
+      <!-- Mitochondria (3 Oriented Double-Membrane Organelles with Serpentine Cristae Folds) -->
+      <g id="cell-organelle-mitochondria" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Mitochondria (GO:0005739) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Mitochondria" data-go="GO:0005739" data-type="Not Detected" data-color="#D97706" data-description="Double-membrane-bound energy producing organelle.">
+        <g transform="translate(628,190) rotate(-22)">
+          <rect x="-40" y="-19" width="80" height="38" rx="19" />
+          <path d="M -31,0 C -26,-11 -20,-11 -17,0 C -14,11 -8,11 -5,0 C -2,-11 4,-11 7,0 C 10,11 16,11 19,0 C 22,-11 28,-11 31,0"
+                fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="pointer-events-none" />
+          <circle cx="-11" cy="-5" r="1.5" fill="currentColor" class="pointer-events-none" />
+          <circle cx="13" cy="5" r="1.5" fill="currentColor" class="pointer-events-none" />
+        </g>
+        <g transform="translate(592,426) rotate(18)">
+          <rect x="-42" y="-19" width="84" height="38" rx="19" />
+          <path d="M -33,0 C -28,-11 -22,-11 -19,0 C -16,11 -10,11 -7,0 C -4,-11 2,-11 5,0 C 8,11 14,11 17,0 C 20,-11 26,-11 29,0 C 31,7 34,7 35,0"
+                fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="pointer-events-none" />
+          <circle cx="-13" cy="5" r="1.5" fill="currentColor" class="pointer-events-none" />
+          <circle cx="11" cy="-5" r="1.5" fill="currentColor" class="pointer-events-none" />
+        </g>
+        <g transform="translate(486,456) rotate(-10)">
+          <rect x="-34" y="-15" width="68" height="30" rx="15" />
+          <path d="M -25,0 C -21,-9 -16,-9 -13,0 C -10,9 -5,9 -2,0 C 1,-9 6,-9 9,0 C 12,9 17,9 20,0 C 22,-7 25,-7 26,0"
+                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" class="pointer-events-none" />
+        </g>
+      </g>
 
-    <!-- Diagram Labels -->
-    <g font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="11" fill="var(--text-secondary, #57534E)" class="pointer-events-none font-semibold">
-      <text x="355" y="160" text-anchor="middle">Nucleus / Nucleoplasm</text>
-      <text x="332" y="252" text-anchor="middle" font-size="10">Nucleoli</text>
-      <text x="548" y="238" text-anchor="middle">Golgi</text>
-      <text x="555" y="138" text-anchor="middle">Mitochondria</text>
-      <text x="640" y="345" text-anchor="middle">Vesicles</text>
-      <text x="202" y="262" text-anchor="end">ER</text>
-      <text x="415" y="452" text-anchor="middle">Plasma Membrane &amp; Cytosol</text>
+      <!-- Vesicles (Clathrin-Coated Double-Ringed Secretory Vesicles) -->
+      <g id="cell-organelle-vesicles" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Vesicles (GO:0031982) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Vesicles" data-go="GO:0031982" data-type="Not Detected" data-color="#059669" data-description="Small enclosed membrane spheres mediating intracellular transport.">
+        <circle cx="688" cy="322" r="12" />
+        <circle cx="688" cy="322" r="7.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5,2" class="pointer-events-none" />
+        <circle cx="684" cy="318" r="2.2" fill="#FFFFFF" fill-opacity="0.45" stroke="none" class="pointer-events-none" />
+        <circle cx="710" cy="292" r="9.5" />
+        <circle cx="710" cy="292" r="5.2" fill="none" stroke="currentColor" stroke-width="1.0" class="pointer-events-none" />
+        <circle cx="696" cy="358" r="10.5" />
+        <circle cx="696" cy="358" r="6.0" fill="none" stroke="currentColor" stroke-width="1.0" stroke-dasharray="2,2" class="pointer-events-none" />
+      </g>
+
+      <!-- Lysosomes (Double-Walled Acidic Organelles with Enzyme Granules) -->
+      <g id="cell-organelle-lysosomes" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Lysosomes (GO:0005764) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Lysosomes" data-go="GO:0005764" data-type="Not Detected" data-color="#E11D48" data-description="Acidic membrane-bound organelles containing hydrolytic enzymes for macromolecule degradation.">
+        <circle cx="304" cy="434" r="15" />
+        <circle cx="304" cy="434" r="11" fill="none" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.0" class="pointer-events-none" />
+        <circle cx="299" cy="430" r="2.1" fill="currentColor" fill-opacity="0.65" class="pointer-events-none" />
+        <circle cx="309" cy="436" r="1.8" fill="currentColor" fill-opacity="0.65" class="pointer-events-none" />
+        <circle cx="302" cy="440" r="1.6" fill="currentColor" fill-opacity="0.65" class="pointer-events-none" />
+        <circle cx="348" cy="462" r="12" />
+        <circle cx="345" cy="459" r="1.8" fill="currentColor" fill-opacity="0.65" class="pointer-events-none" />
+        <circle cx="352" cy="465" r="1.6" fill="currentColor" fill-opacity="0.65" class="pointer-events-none" />
+      </g>
+
+      <!-- Peroxisomes (Membrane Spheres with Crystalline Urate Oxidase Core) -->
+      <g id="cell-organelle-peroxisomes" class="organelle-node organelle-inactive" tabindex="0" role="button" aria-label="Peroxisomes (GO:0005777) [NOT DETECTED]" fill="url(#subcell-inactive-grad)" fill-opacity="0.52" stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35" data-name="Peroxisomes" data-go="GO:0005777" data-type="Not Detected" data-color="#E11D48" data-description="Oxidative organelles involved in fatty acid beta-oxidation and reactive oxygen detoxification.">
+        <circle cx="355" cy="142" r="13.5" />
+        <polygon points="355,134 363,142 355,150 347,142" fill="currentColor" fill-opacity="0.30" stroke="currentColor" stroke-width="1.1" class="pointer-events-none" />
+        <circle cx="462" cy="132" r="11.5" />
+        <polygon points="462,126 468,132 462,138 456,132" fill="currentColor" fill-opacity="0.30" stroke="currentColor" stroke-width="1.0" class="pointer-events-none" />
+      </g>
+
+      <!-- Non-Overlapping Margin Callout Pills & Leader Lines -->
+      <g id="subcell-callouts-layer">
+        <g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-secreted"><polyline points="178,56 200,56 255,58" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="255" cy="58" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="39" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="55" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Secreted Space</text><text class="subcell-go-sublabel" x="22" y="67" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005576</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-peroxisomes"><polyline points="178,126 200,126 355,142" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="355" cy="142" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="109" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="125" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Peroxisomes</text><text class="subcell-go-sublabel" x="22" y="137" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005777</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-actin"><polyline points="178,196 200,196 290,176" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="290" cy="176" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="179" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="195" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Actin Filaments</text><text class="subcell-go-sublabel" x="22" y="207" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0015629</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-nucleoli"><polyline points="178,266 200,266 390,284" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="390" cy="284" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="249" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="265" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Nucleoli</text><text class="subcell-go-sublabel" x="22" y="277" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005730</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-cell-junctions"><polyline points="178,336 200,336 219,326" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="219" cy="326" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="319" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="335" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Cell Junctions</text><text class="subcell-go-sublabel" x="22" y="347" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0030054</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-er"><polyline points="178,406 200,406 284,386" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="284" cy="386" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="389" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="405" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Rough ER</text><text class="subcell-go-sublabel" x="22" y="417" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005783</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-lysosomes"><polyline points="178,476 200,476 304,434" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="304" cy="434" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="459" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="475" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Lysosomes</text><text class="subcell-go-sublabel" x="22" y="487" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005764</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-plasma-membrane"><polyline points="178,546 200,546 348,514" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="348" cy="514" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="12" y="529" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="22" y="545" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Plasma Membrane</text><text class="subcell-go-sublabel" x="22" y="557" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005886</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-cytosol"><polyline points="782,66 760,66 636,114" fill="none" stroke="var(--text-indigo, #4F46E5)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="none" class="pointer-events-none" /><circle cx="636" cy="114" r="3.2" fill="#4F46E5" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="49" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--text-indigo, #4F46E5)" stroke-width="1.6" /><text class="callout-title" x="792" y="65" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-indigo, #4F46E5)">Cytosol [ADD]</text><text class="subcell-go-sublabel" x="792" y="77" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005829</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-mitochondria"><polyline points="782,144 760,144 628,190" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="628" cy="190" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="127" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="792" y="143" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Mitochondria</text><text class="subcell-go-sublabel" x="792" y="155" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005739</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-centrosome"><polyline points="782,222 760,222 546,206" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="546" cy="206" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="205" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="792" y="221" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Centrosome</text><text class="subcell-go-sublabel" x="792" y="233" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005813</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-microtubules"><polyline points="782,300 760,300 672,260" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="672" cy="260" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="283" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="792" y="299" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Microtubules</text><text class="subcell-go-sublabel" x="792" y="311" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005874</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-golgi"><polyline points="782,378 760,378 624,314" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="624" cy="314" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="361" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="792" y="377" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Golgi Apparatus</text><text class="subcell-go-sublabel" x="792" y="389" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005794</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-vesicles"><polyline points="782,456 760,456 696,360" fill="none" stroke="var(--border-color, #E7E5E4)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="3,2.5" class="pointer-events-none" /><circle cx="696" cy="360" r="3.2" fill="var(--organelle-inactive-stroke, #787774)" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="439" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--border-color, #E7E5E4)" stroke-width="1.1" /><text class="callout-title" x="792" y="455" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-primary, #1C1917)">Vesicles</text><text class="subcell-go-sublabel" x="792" y="467" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0031982</text></g>
+<g class="subcell-callout cursor-pointer" data-callout-for="cell-organelle-nucleoplasm"><polyline points="782,534 760,534 484,344" fill="none" stroke="var(--text-teal, #0F766E)" stroke-width="1.2" stroke-opacity="0.72" stroke-dasharray="none" class="pointer-events-none" /><circle cx="484" cy="344" r="3.2" fill="#0D9488" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" /><rect class="callout-pill-bg" x="782" y="517" width="166" height="34" rx="6" fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="var(--text-teal, #0F766E)" stroke-width="1.8" /><text class="callout-title" x="792" y="533" font-family="var(--font-sans, 'DM Sans', sans-serif)" font-size="10.5" font-weight="600" fill="var(--text-teal, #0F766E)">Nucleoplasm [MAIN]</text><text class="subcell-go-sublabel" x="792" y="545" font-family="var(--font-mono, 'IBM Plex Mono', monospace)" font-size="8.8" fill="var(--text-secondary, #57534E)">GO:0005654</text></g>
+      </g>
     </g>
   </svg>
 </div>
@@ -840,19 +1003,30 @@
 </div>
         </div>
 
-        <!-- 2D Quantitative Scatter Plot (Transparent background, subtle #E7E5E4 / #292A30 axis gridlines) -->
+        <!-- 2D Quantitative Scatter Plot (Quadrant tints, distinct geometric glyphs, beeswarm separation & zoom-adaptive callouts) -->
         <div class="dashboard-card p-6">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b" style="border-color: var(--border-color);">
             <div>
               <h2 class="text-xl" style="margin:0;">Quantitative RNA Consensus (log2 nTPM) vs. IHC Stain Score</h2>
-              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Hover or click any tissue coordinate point to inspect transcript abundance and antibody staining alignment.</p>
+              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">Distinct quadrant glyphs with beeswarm de-overlapping and zoom-adaptive tissue labels. Hover or click any glyph to inspect.</p>
             </div>
-            <span id="scatter-hover-readout" class="text-xs font-mono px-3 py-1 rounded border" style="border-color: var(--control-border); color: var(--text-secondary);">
-              Hover a tissue point on the plot...
-            </span>
+            <div class="flex items-center gap-2 flex-wrap text-xs font-mono">
+              <span id="scatter-hover-readout" class="px-2.5 py-1 rounded border" style="border-color: var(--control-border); color: var(--text-secondary);">
+                Hover a tissue point on the plot...
+              </span>
+              <button type="button" onclick="zoomScatterPlot(1.22)" class="control-btn">Zoom +</button>
+              <button type="button" onclick="zoomScatterPlot(0.82)" class="control-btn">Zoom -</button>
+              <button type="button" onclick="resetScatterPlot()" class="control-btn">Reset</button>
+              <label for="lod-select-scatter" class="sr-only">Scatter Plot Label Density</label>
+              <select id="lod-select-scatter" aria-label="Scatter Plot Label Density" onchange="setScatterLodMode(this.value)" class="control-btn font-mono">
+                <option value="AUTO">Labels: Auto LOD</option>
+                <option value="MINIMAL">Labels: Minimal</option>
+                <option value="ALL">Labels: All</option>
+              </select>
+            </div>
           </div>
           <div class="rounded border overflow-hidden" style="border-color: var(--border-color); background: transparent;">
-            <svg id="concordance-scatter-viewport" role="img" aria-label="Quantitative RNA Consensus vs IHC Stain Score Scatter Plot" viewBox="0 0 860 320" class="w-full h-auto block select-none" style="height: 300px; background: transparent;"></svg>
+            <svg id="concordance-scatter-viewport" role="img" aria-label="Quantitative RNA Consensus vs IHC Stain Score Scatter Plot" viewBox="0 0 920 380" class="w-full h-auto block select-none" style="height: 360px; background: transparent;"></svg>
           </div>
         </div>
 
@@ -1101,6 +1275,7 @@
       renderExplorerTable();
       draw2DConcordanceScatter();
       renderRelationshipNodeMap();
+      if (typeof physicsState !== 'undefined') { physicsState.dirty = true; }
     }
 
     function setThemeMode(mode) {
@@ -1222,6 +1397,10 @@
         setTimeout(draw2DConcordanceScatter, 20);
       } else if (tabId === 'anatomical') {
         renderAnatomicalHeatmapMatrix(currentAnatomicalFilter);
+      } else if (tabId === 'physics3d') {
+        physicsState.dirty = true;
+      } else if (tabId === 'subcellular') {
+        applySubcellTransform();
       }
     }
 
@@ -1354,21 +1533,57 @@
         (sub.annotations || []).filter(a => a.localization_type === 'Main').map(a => a.svg_element_id)
       );
       const activeIds = new Set(sub.active_organelle_ids || []);
+      const strokeOnlyIds = new Set(['cell-organelle-actin', 'cell-organelle-microtubules']);
       document.querySelectorAll('.organelle-node').forEach(el => {
         const isAct = activeIds.has(el.id);
         const isMain = mainIds.has(el.id);
+        const isStrokeOnly = strokeOnlyIds.has(el.id);
         el.classList.toggle('organelle-active-main', isMain);
+        el.classList.toggle('organelle-active-additional', isAct && !isMain);
+        el.classList.toggle('organelle-inactive', !isAct);
         if (isAct) {
           const c = isMain ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo;
-          el.setAttribute('fill', c);
-          el.setAttribute('fill-opacity', isMain ? '0.72' : '0.48');
+          el.setAttribute('fill', isStrokeOnly ? 'none' : (isMain ? 'url(#subcell-main-grad)' : 'url(#subcell-add-grad)'));
+          el.setAttribute('fill-opacity', isMain ? '0.82' : '0.62');
           el.setAttribute('stroke', c);
-          el.setAttribute('stroke-width', isMain ? '2.5' : '2');
+          el.setAttribute('stroke-width', isMain ? '2.4' : '2.1');
+          el.setAttribute('filter', 'url(#subcell-active-glow)');
+          el.setAttribute('data-type', isMain ? 'Main' : 'Additional');
         } else {
-          el.setAttribute('fill', 'var(--organelle-inactive-fill)');
-          el.setAttribute('fill-opacity', '0.45');
+          el.setAttribute('fill', isStrokeOnly ? 'none' : 'url(#subcell-inactive-grad)');
+          el.setAttribute('fill-opacity', '0.52');
           el.setAttribute('stroke', 'var(--organelle-inactive-stroke)');
-          el.setAttribute('stroke-width', '1.25');
+          el.setAttribute('stroke-width', '1.35');
+          el.removeAttribute('filter');
+          el.setAttribute('data-type', 'Not Detected');
+        }
+      });
+
+      document.querySelectorAll('.subcell-callout[data-callout-for]').forEach(group => {
+        const targetId = group.getAttribute('data-callout-for');
+        const isAct = activeIds.has(targetId);
+        const isMain = mainIds.has(targetId);
+        const pillRect = group.querySelector('.callout-pill-bg');
+        const titleEl = group.querySelector('.callout-title');
+        const lineEl = group.querySelector('polyline');
+        const dotEl = group.querySelector('circle');
+        const accent = isMain ? 'var(--text-teal)' : (isAct ? 'var(--text-indigo)' : 'var(--border-color)');
+        const txtCol = isMain ? 'var(--text-teal)' : (isAct ? 'var(--text-indigo)' : 'var(--text-primary)');
+        if (pillRect) {
+          pillRect.setAttribute('stroke', accent);
+          pillRect.setAttribute('stroke-width', isAct ? '1.8' : '1.1');
+        }
+        if (lineEl) {
+          lineEl.setAttribute('stroke', accent);
+          lineEl.setAttribute('stroke-dasharray', isAct ? 'none' : '3,2.5');
+        }
+        if (dotEl) {
+          dotEl.setAttribute('fill', isMain ? SEMANTIC_PALETTE.teal : (isAct ? SEMANTIC_PALETTE.indigo : 'var(--organelle-inactive-stroke)'));
+        }
+        if (titleEl) {
+          const baseTitle = titleEl.textContent.replace(/\s*\[(?:MAIN|ADD)\]$/, '');
+          titleEl.textContent = baseTitle + (isMain ? ' [MAIN]' : (isAct ? ' [ADD]' : ''));
+          titleEl.setAttribute('fill', txtCol);
         }
       });
 
@@ -1385,7 +1600,198 @@
     }
 
     /* =========================================================================
-       4. 3D STRUCTURAL DATA DIAGRAM (DETERMINISTIC PROJECTION ENGINE)
+       3.5 SHARED VOLUMETRIC SVG LIGHTING, ADAPTIVE LOD & LABEL COLLISION ENGINE
+       ========================================================================= */
+    function buildVizDefs(prefix, isDark) {
+      const p = escapeHtml(prefix);
+      const mutedHi = isDark ? '#CBD5E1' : '#A8A29E';
+      const mutedMid = isDark ? '#64748B' : '#787774';
+      const mutedLo = isDark ? '#334155' : '#44403C';
+      return `<defs>
+        <radialGradient id="${p}-orb-teal" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#5EEAD4" />
+          <stop offset="48%" stop-color="#0D9488" />
+          <stop offset="100%" stop-color="#115E59" />
+        </radialGradient>
+        <radialGradient id="${p}-orb-indigo" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#A5B4FC" />
+          <stop offset="48%" stop-color="#4F46E5" />
+          <stop offset="100%" stop-color="#312E81" />
+        </radialGradient>
+        <radialGradient id="${p}-orb-rose" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#FDA4AF" />
+          <stop offset="48%" stop-color="#E11D48" />
+          <stop offset="100%" stop-color="#881337" />
+        </radialGradient>
+        <radialGradient id="${p}-orb-amber" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#FDE68A" />
+          <stop offset="48%" stop-color="#D97706" />
+          <stop offset="100%" stop-color="#78350F" />
+        </radialGradient>
+        <radialGradient id="${p}-orb-emerald" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#6EE7B7" />
+          <stop offset="48%" stop-color="#059669" />
+          <stop offset="100%" stop-color="#064E3B" />
+        </radialGradient>
+        <radialGradient id="${p}-orb-muted" cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="${mutedHi}" />
+          <stop offset="52%" stop-color="${mutedMid}" />
+          <stop offset="100%" stop-color="${mutedLo}" />
+        </radialGradient>
+        <radialGradient id="${p}-shell-aura" cx="42%" cy="35%" r="62%">
+          <stop offset="0%" stop-color="#2DD4BF" stop-opacity="${isDark ? '0.14' : '0.10'}" />
+          <stop offset="68%" stop-color="#4F46E5" stop-opacity="${isDark ? '0.05' : '0.04'}" />
+          <stop offset="100%" stop-color="#0D9488" stop-opacity="0" />
+        </radialGradient>
+        <filter id="${p}-glow" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="2.6" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>`;
+    }
+
+    function orbGradForHex(prefix, hex) {
+      if (hex === SEMANTIC_PALETTE.teal) return `url(#${prefix}-orb-teal)`;
+      if (hex === SEMANTIC_PALETTE.indigo) return `url(#${prefix}-orb-indigo)`;
+      if (hex === SEMANTIC_PALETTE.rose) return `url(#${prefix}-orb-rose)`;
+      if (hex === SEMANTIC_PALETTE.amber) return `url(#${prefix}-orb-amber)`;
+      if (hex === SEMANTIC_PALETTE.emerald) return `url(#${prefix}-orb-emerald)`;
+      return `url(#${prefix}-orb-muted)`;
+    }
+
+    function computeLodTier(zoom, overrideMode) {
+      if (overrideMode === 'MINIMAL') return 'OVERVIEW';
+      if (overrideMode === 'ALL') return 'DETAILED';
+      const z = Number(zoom) || 1.0;
+      if (z < 0.85) return 'OVERVIEW';
+      if (z < 1.30) return 'STANDARD';
+      return 'DETAILED';
+    }
+
+    function lodLabelName(tier) {
+      if (tier === 'OVERVIEW') return 'Overview';
+      if (tier === 'DETAILED') return 'Detailed';
+      return 'Standard';
+    }
+
+    function placeNonOverlappingLabels(candidates, bounds, pad, obstacles) {
+      const margin = typeof pad === 'number' ? pad : 4;
+      const obsList = Array.isArray(obstacles) ? obstacles : [];
+      const sorted = candidates.slice().sort((a, b) => (b.priority - a.priority) || (a.y - b.y));
+      const placed = [];
+
+      const boxesOverlap = (a, b, m) =>
+        !(a.x + a.w + m <= b.x ||
+          b.x + b.w + m <= a.x ||
+          a.y + a.h + m <= b.y ||
+          b.y + b.h + m <= a.y);
+
+      const overlapsPlaced = rect => placed.some(other => boxesOverlap(rect, other, margin));
+      const overlapsObstacle = rect => obsList.some(obs => boxesOverlap(rect, obs, 2));
+
+      const defaultOffsetsHigh = [
+        [0, 0], [0, -18], [0, 18], [28, 0], [-28, 0],
+        [0, -34], [0, 34], [38, -18], [-38, -18], [38, 18], [-38, 18],
+        [54, 0], [-54, 0], [0, -48], [0, 48]
+      ];
+      const defaultOffsetsStd = [
+        [0, 0], [0, -16], [0, 16], [24, 0], [-24, 0], [0, -30], [0, 30]
+      ];
+
+      for (let i = 0; i < sorted.length; i++) {
+        const c = sorted[i];
+        const titleStr = String(c.text || '');
+        const subStr = c.subtext ? String(c.subtext) : '';
+        const estW = Math.max(
+          52,
+          Math.min(200, Math.max(titleStr.length * 6.3, subStr.length * 5.4) + 18)
+        );
+        const estH = subStr ? 29 : 19;
+        const align = c.align || 'center';
+        let baseX = c.x - estW / 2;
+        if (align === 'left') baseX = c.x;
+        else if (align === 'right') baseX = c.x - estW;
+
+        const offsets = Array.isArray(c.offsets) && c.offsets.length
+          ? c.offsets
+          : (c.priority >= 300 ? defaultOffsetsHigh : defaultOffsetsStd);
+
+        let chosen = null;
+        // Pass 1: Strictly avoid both placed pills and visual node obstacles
+        for (let k = 0; k < offsets.length; k++) {
+          const dx = offsets[k][0] || 0;
+          const dy = offsets[k][1] || 0;
+          const candX = Math.max(bounds.x0, Math.min(bounds.x1 - estW, baseX + dx));
+          const candY = Math.max(bounds.y0, Math.min(bounds.y1 - estH, c.y - estH / 2 + dy));
+          const rect = { x: candX, y: candY, w: estW, h: estH };
+          if (!overlapsPlaced(rect) && !overlapsObstacle(rect)) {
+            chosen = Object.assign({}, c, rect, { text: titleStr, subtext: subStr });
+            break;
+          }
+        }
+        // Pass 2: For forced hover or high-priority labels, guarantee non-overlap with other pills
+        if (!chosen && (c.force || c.priority >= 500)) {
+          for (let k = 0; k < offsets.length; k++) {
+            const dx = offsets[k][0] || 0;
+            const dy = offsets[k][1] || 0;
+            const candX = Math.max(bounds.x0, Math.min(bounds.x1 - estW, baseX + dx));
+            const candY = Math.max(bounds.y0, Math.min(bounds.y1 - estH, c.y - estH / 2 + dy));
+            const rect = { x: candX, y: candY, w: estW, h: estH };
+            if (c.force || !overlapsPlaced(rect)) {
+              chosen = Object.assign({}, c, rect, { text: titleStr, subtext: subStr });
+              break;
+            }
+          }
+        }
+        if (chosen) {
+          placed.push(chosen);
+        }
+      }
+      return placed;
+    }
+
+    function renderPillBadge(pill, themePal, borderFallback) {
+      const fillBg = themePal.surface;
+      const strokeCol = pill.borderColor || borderFallback;
+      const txtCol = pill.textColor || themePal.primary;
+      const subCol = themePal.secondary;
+      const cx = pill.x + pill.w / 2;
+      let leader = '';
+      if (typeof pill.anchorX === 'number' && typeof pill.anchorY === 'number') {
+        const lx = Math.max(pill.x, Math.min(pill.x + pill.w, pill.anchorX));
+        const ly = Math.max(pill.y, Math.min(pill.y + pill.h, pill.anchorY));
+        const dist = Math.hypot(lx - pill.anchorX, ly - pill.anchorY);
+        if (dist > 3 && dist < 95) {
+          leader = `<line x1="${pill.anchorX.toFixed(1)}" y1="${pill.anchorY.toFixed(1)}" x2="${lx.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="${strokeCol}" stroke-opacity="0.58" stroke-width="1" class="pointer-events-none" />`;
+        }
+      }
+      const titleY = pill.subtext ? (pill.y + 12.2) : (pill.y + 13.0);
+      const subHtml = pill.subtext
+        ? `<text x="${cx.toFixed(1)}" y="${(pill.y + 23.5).toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="8.2" fill="${subCol}" class="pointer-events-none">${escapeHtml(pill.subtext)}</text>`
+        : '';
+      return `${leader}<g class="pointer-events-none">` +
+        `<rect x="${pill.x.toFixed(1)}" y="${pill.y.toFixed(1)}" width="${pill.w.toFixed(1)}" height="${pill.h.toFixed(1)}" rx="4.5" fill="${fillBg}" fill-opacity="0.91" stroke="${strokeCol}" stroke-width="${pill.force ? '1.6' : '1'}" />` +
+        `<text x="${cx.toFixed(1)}" y="${titleY.toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="9.5" font-weight="${pill.bold ? '700' : '600'}" fill="${txtCol}">${escapeHtml(pill.text)}</text>` +
+        `${subHtml}</g>`;
+    }
+
+    function describeArcPath(cx, cy, r, startDeg, endDeg) {
+      const span = Math.max(0.5, Math.min(359.5, endDeg - startDeg));
+      const a0 = (startDeg - 90) * Math.PI / 180;
+      const a1 = (startDeg + span - 90) * Math.PI / 180;
+      const x0 = cx + r * Math.cos(a0);
+      const y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1);
+      const y1 = cy + r * Math.sin(a1);
+      const large = span > 180 ? 1 : 0;
+      return `M ${x0.toFixed(1)},${y0.toFixed(1)} A ${r.toFixed(1)},${r.toFixed(1)} 0 ${large} 1 ${x1.toFixed(1)},${y1.toFixed(1)}`;
+    }
+
+    /* =========================================================================
+       4. 3D STRUCTURAL DATA DIAGRAM (VOLUMETRIC PROJECTION + ADAPTIVE LOD)
        ========================================================================= */
     const prefersReducedMotion = (typeof window !== 'undefined' && window.matchMedia)
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -1394,8 +1800,12 @@
     const physicsState = {
       mode: 'CELL',
       paused: prefersReducedMotion,
-      rotX: 0.32,
-      rotY: -0.45,
+      dirty: true,
+      lodMode: 'AUTO',
+      hoverIdx: -1,
+      selectedIdx: -1,
+      rotX: 0.28,
+      rotY: -0.42,
       zoom: 1.0,
       energy: 1.0,
       dragging: false,
@@ -1412,10 +1822,23 @@
       'Musculoskeletal', 'Reproductive', 'Respiratory', 'Urinary', 'Integumentary'
     ];
 
+    function zoom3DCamera(factor) {
+      physicsState.zoom = Math.max(0.58, Math.min(2.35, physicsState.zoom * factor));
+      physicsState.dirty = true;
+    }
+
+    function set3DLodMode(mode) {
+      physicsState.lodMode = (mode === 'MINIMAL' || mode === 'ALL') ? mode : 'AUTO';
+      physicsState.dirty = true;
+    }
+
     function rebuild3DPhysicsScene() {
       physicsState.nodes = [];
       physicsState.edges = [];
       physicsState.particles = [];
+      physicsState.hoverIdx = -1;
+      physicsState.selectedIdx = -1;
+      physicsState.dirty = true;
 
       const sub = dashboardData.subcellular_summary || {};
       const mainSet = new Set((sub.main_locations || []).map(s => String(s).toLowerCase()));
@@ -1423,17 +1846,17 @@
 
       if (physicsState.mode === 'CELL') {
         const compartments = [
-          { name: 'Nucleoplasm', go: 'GO:0005654', x: 0, y: 0, z: 0, r: 28 },
-          { name: 'Nucleoli', go: 'GO:0005730', x: -18, y: -12, z: 10, r: 13 },
-          { name: 'Nuclear membrane', go: 'GO:0031965', x: 0, y: 26, z: -15, r: 14 },
-          { name: 'Endoplasmic reticulum', go: 'GO:0005783', x: -68, y: 8, z: 25, r: 18 },
-          { name: 'Golgi apparatus', go: 'GO:0005794', x: 74, y: -10, z: 22, r: 17 },
-          { name: 'Mitochondria', go: 'GO:0005739', x: 92, y: 58, z: -30, r: 16 },
-          { name: 'Cytosol', go: 'GO:0005829', x: -85, y: -55, z: -20, r: 22 },
-          { name: 'Plasma membrane', go: 'GO:0005886', x: 0, y: -128, z: 0, r: 20 },
-          { name: 'Cell junctions', go: 'GO:0030054', x: 138, y: 0, z: 0, r: 16 },
-          { name: 'Vesicles', go: 'GO:0031982', x: 105, y: -60, z: 42, r: 14 },
-          { name: 'Centrosome', go: 'GO:0005813', x: 42, y: -40, z: -28, r: 12 }
+          { name: 'Nucleoplasm', kind: 'nucleoplasm', go: 'GO:0005654', x: 0, y: 0, z: 0, r: 34 },
+          { name: 'Nucleoli', kind: 'nucleoli', go: 'GO:0005730', x: -16, y: -12, z: 14, r: 14 },
+          { name: 'Nuclear membrane', kind: 'nuclear_membrane', go: 'GO:0031965', x: 0, y: 42, z: -22, r: 16 },
+          { name: 'Endoplasmic reticulum', kind: 'er', go: 'GO:0005783', x: -86, y: 18, z: 32, r: 24 },
+          { name: 'Golgi apparatus', kind: 'golgi', go: 'GO:0005794', x: 92, y: -12, z: 28, r: 23 },
+          { name: 'Mitochondria', kind: 'mitochondria', go: 'GO:0005739', x: 112, y: 68, z: -36, r: 22 },
+          { name: 'Cytosol', kind: 'cytosol', go: 'GO:0005829', x: -102, y: -68, z: -28, r: 24 },
+          { name: 'Plasma membrane', kind: 'membrane', go: 'GO:0005886', x: 0, y: -134, z: 10, r: 22 },
+          { name: 'Cell junctions', kind: 'junction', go: 'GO:0030054', x: 162, y: 8, z: 6, r: 18 },
+          { name: 'Vesicles', kind: 'vesicles', go: 'GO:0031982', x: 122, y: -74, z: 48, r: 18 },
+          { name: 'Centrosome', kind: 'centrosome', go: 'GO:0005813', x: 56, y: -56, z: -34, r: 16 }
         ];
 
         compartments.forEach((c, idx) => {
@@ -1445,30 +1868,35 @@
             : (isAdd ? SEMANTIC_PALETTE.indigo : SEMANTIC_PALETTE.amber);
           physicsState.nodes.push({
             id: 'org-' + idx,
+            kind: c.kind,
+            tier: isMain ? 'MAIN' : (isAdd ? 'ADD' : 'REF'),
+            go: c.go,
             name: c.name,
             subtitle: 'Gene Ontology: ' + c.go,
+            metricSub: (isMain ? '[MAIN] ' : (isAdd ? '[ADD] ' : '')) + c.go,
             details: isMain ? 'Primary experimentally validated subcellular compartment (Main Location).' :
                      (isAdd ? 'Secondary detected subcellular compartment (Additional Location).' : 'Reference structural compartment in eukaryotic cell model.'),
             x: c.x, y: c.y, z: c.z,
             anchorX: c.x, anchorY: c.y, anchorZ: c.z,
             vx: 0, vy: 0, vz: 0,
-            radius: isMain ? c.r * 1.18 : c.r,
+            radius: isMain ? c.r * 1.15 : c.r,
             color: color,
             active: isMain || isAdd
           });
 
           if (idx > 0) {
-            physicsState.edges.push([0, idx, color]);
+            physicsState.edges.push([0, idx, color, isMain || isAdd]);
           }
 
           if (isMain || isAdd) {
-            const count = isMain ? 16 : 8;
+            const count = isMain ? 12 : 6;
             for (let p = 0; p < count; p++) {
               physicsState.particles.push({
                 parentIdx: idx,
                 angle: (Math.PI * 2 * p) / count,
-                dist: 14 + (p % 4) * 5,
-                speed: 0.018 * (isMain ? 1.25 : 0.9),
+                dist: (isMain ? 22 : 16) + (p % 3) * 7,
+                tilt: (p % 2 === 0 ? 0.55 : -0.45),
+                speed: 0.016 * (isMain ? 1.2 : 0.85),
                 color: isMain ? SEMANTIC_PALETTE.emerald : SEMANTIC_PALETTE.indigo
               });
             }
@@ -1483,31 +1911,65 @@
           }
         });
 
+        // Central protein root node in 3D organ constellation
+        const rootIdx = 0;
+        physicsState.nodes.push({
+          id: 'root-gene',
+          kind: 'root',
+          tier: 'ROOT',
+          name: String(dashboardData.gene_symbol || 'GENE'),
+          subtitle: String(dashboardData.ensembl_id || ''),
+          metricSub: String(dashboardData.ensembl_id || ''),
+          details: 'Central queried human protein target linked to 10 organ systems.',
+          x: 0, y: 0, z: 0,
+          anchorX: 0, anchorY: 0, anchorZ: 0,
+          vx: 0, vy: 0, vz: 0,
+          radius: 18,
+          color: SEMANTIC_PALETTE.indigo,
+          active: true
+        });
+
         ORGAN_HUB_ANGLES.forEach((sysName, sIdx) => {
           const angle = (Math.PI * 2 * sIdx) / ORGAN_HUB_ANGLES.length;
-          const hx = Math.cos(angle) * 115;
-          const hz = Math.sin(angle) * 115;
+          const elevY = (sIdx % 2 === 0 ? -56 : 56);
+          const hx = Math.cos(angle) * 144;
+          const hz = Math.sin(angle) * 144;
           const hubIdx = physicsState.nodes.length;
           const sysTissues = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
+          const meanScore = sysTissues.length
+            ? sysTissues.reduce((a, b) => a + (Number(b.score) || 0), 0) / sysTissues.length
+            : 0;
+          const hubCol = meanScore >= 2.2
+            ? SEMANTIC_PALETTE.rose
+            : (meanScore >= 1.5 ? SEMANTIC_PALETTE.indigo : (meanScore >= 0.5 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.amber));
+
           physicsState.nodes.push({
             id: 'hub-' + sIdx,
+            kind: 'hub',
+            tier: 'HUB',
+            meanScore: meanScore,
             name: sysName,
-            subtitle: 'Anatomical Organ System Hub',
+            subtitle: `Anatomical Organ System Hub | Mean IHC ${meanScore.toFixed(2)}`,
+            metricSub: `${sysTissues.length} tissues | ${meanScore.toFixed(2)}/3`,
             details: `Clusters ${sysTissues.length} profiled human tissues in the ${sysName} system.`,
-            x: hx, y: 0, z: hz,
-            anchorX: hx, anchorY: 0, anchorZ: hz,
+            x: hx, y: elevY, z: hz,
+            anchorX: hx, anchorY: elevY, anchorZ: hz,
             vx: 0, vy: 0, vz: 0,
-            radius: 12,
-            color: SEMANTIC_PALETTE.indigo,
+            radius: 14,
+            color: hubCol,
             active: true
           });
+          physicsState.edges.push([rootIdx, hubIdx, hubCol, true]);
 
+          const fanCount = Math.max(1, sysTissues.length);
           sysTissues.forEach((t, tIdx) => {
-            const subAngle = angle + (tIdx - 2) * 0.14;
-            const tx = Math.cos(subAngle) * (162 + (tIdx % 3) * 18);
-            const tz = Math.sin(subAngle) * (162 + (tIdx % 3) * 18);
+            const frac = fanCount > 1 ? (tIdx / (fanCount - 1) - 0.5) : 0;
+            const subAngle = angle + frac * 0.52;
+            const radialR = 208 + (tIdx % 2) * 34;
+            const tx = Math.cos(subAngle) * radialR;
+            const tz = Math.sin(subAngle) * radialR;
             const scoreNum = Number(t.score) || 0;
-            const ty = (scoreNum - 1.5) * 45;
+            const ty = elevY + (scoreNum - 1.5) * 30 + ((tIdx % 3) - 1) * 14;
             const tissueStr = String(t.tissue || '');
             const pt = ptMap[tissueStr.toLowerCase()] || { rna_ntpm: 10.0, quadrant: 'Evaluated' };
             const col = scoreNum === 3
@@ -1516,17 +1978,21 @@
             const nodeIdx = physicsState.nodes.length;
             physicsState.nodes.push({
               id: 'tis-' + sIdx + '-' + tIdx,
-              name: tissueStr.toUpperCase(),
+              kind: 'tissue',
+              tier: scoreNum === 3 ? 'HIGH' : (scoreNum === 2 ? 'MED' : (scoreNum === 1 ? 'LOW' : 'ND')),
+              score: scoreNum,
+              name: tissueStr,
               subtitle: `${sysName} | ${t.uberon_id || ''} | IHC: ${t.level || ''} (${scoreNum})`,
+              metricSub: `IHC ${scoreNum}.0 | ${Number(pt.rna_ntpm || 0).toFixed(1)} nTPM`,
               details: `Cell type: ${t.cell_type || ''} | Consensus RNA: ${pt.rna_ntpm} nTPM | Quadrant: ${pt.quadrant}`,
               x: tx, y: ty, z: tz,
               anchorX: tx, anchorY: ty, anchorZ: tz,
               vx: 0, vy: 0, vz: 0,
-              radius: Math.max(5.5, Math.min(11.5, 4.5 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
+              radius: Math.max(6.2, Math.min(11.5, 5.0 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
               color: col,
               active: scoreNum >= 1
             });
-            physicsState.edges.push([hubIdx, nodeIdx, col]);
+            physicsState.edges.push([hubIdx, nodeIdx, col, scoreNum >= 2]);
           });
         });
       }
@@ -1541,19 +2007,21 @@
       document.getElementById('viewport-3d-mode-caption').textContent =
         mode === 'CELL'
           ? 'Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)'
-          : 'Mode: 3D Organ-System Force Network (10 Organ Hubs & 44 Tissues)';
+          : 'Mode: 3D Organ-System Constellation (10 Organ Hubs & 44 Tissues)';
       rebuild3DPhysicsScene();
     }
 
     function toggle3DPhysicsPause() {
       physicsState.paused = !physicsState.paused;
+      physicsState.dirty = true;
       document.getElementById('btn-3d-pause').textContent = physicsState.paused ? 'Resume' : 'Pause';
     }
 
     function reset3DCamera() {
-      physicsState.rotX = 0.32;
-      physicsState.rotY = -0.45;
+      physicsState.rotX = 0.28;
+      physicsState.rotY = -0.42;
       physicsState.zoom = 1.0;
+      physicsState.dirty = true;
     }
 
     function updatePhysicsEnergy(val) {
@@ -1567,9 +2035,9 @@
       const z1 = z * cosY + x * sinY;
       const y2 = y * cosX - z1 * sinX;
       const z2 = z1 * cosX + y * sinX;
-      const fov = 460 * physicsState.zoom;
-      const viewerDist = 420;
-      const scale = fov / Math.max(60, viewerDist + z2);
+      const fov = 500 * physicsState.zoom;
+      const viewerDist = 470;
+      const scale = fov / Math.max(80, viewerDist + z2);
       return {
         sx: width / 2 + x1 * scale,
         sy: height / 2 + y2 * scale,
@@ -1581,26 +2049,129 @@
     function select3DNode(idx) {
       const n = physicsState.nodes[idx];
       if (!n) return;
+      physicsState.selectedIdx = idx;
+      physicsState.dirty = true;
       document.getElementById('phys-insp-category').textContent = physicsState.mode === 'CELL' ? '3D Subcellular Compartment' : '3D Anatomical Node';
       document.getElementById('phys-insp-title').textContent = n.name;
       document.getElementById('phys-insp-subtitle').textContent = n.subtitle;
       document.getElementById('phys-insp-details').textContent = n.details;
     }
 
+    function render3DOrganelleGlyph(item, prefix, isDark, themePal) {
+      const n = item.node;
+      const sx = item.sx;
+      const sy = item.sy;
+      const r = item.r;
+      const isFocused = (item.idx === physicsState.hoverIdx || item.idx === physicsState.selectedIdx);
+      const depthAlpha = Math.max(0.32, Math.min(1.0, 1.0 - (item.depth + 140) / 560));
+      const baseOp = n.active ? (0.94 * depthAlpha) : (0.56 * depthAlpha);
+      const gradFill = orbGradForHex(prefix, n.color);
+      const rimStroke = isFocused ? themePal.primary : (n.active ? themePal.primary : themePal.secondary);
+      const rimSw = isFocused ? 2.4 : (n.active ? 1.5 : 1.0);
+      const glowAttr = (n.active || isFocused) ? ` filter="url(#${prefix}-glow)"` : '';
+      const attr = `class="cursor-pointer" data-3d-idx="${item.idx}"`;
+
+      if (n.kind === 'nucleoplasm') {
+        const h1 = `M ${(sx - r * 0.55).toFixed(1)},${(sy - r * 0.25).toFixed(1)} C ${(sx - r * 0.15).toFixed(1)},${(sy - r * 0.65).toFixed(1)} ${(sx + r * 0.15).toFixed(1)},${(sy + r * 0.65).toFixed(1)} ${(sx + r * 0.55).toFixed(1)},${(sy + r * 0.20).toFixed(1)}`;
+        const h2 = `M ${(sx - r * 0.55).toFixed(1)},${(sy + r * 0.25).toFixed(1)} C ${(sx - r * 0.15).toFixed(1)},${(sy + r * 0.65).toFixed(1)} ${(sx + r * 0.15).toFixed(1)},${(sy - r * 0.65).toFixed(1)} ${(sx + r * 0.55).toFixed(1)},${(sy - r * 0.20).toFixed(1)}`;
+        return `<g ${attr} opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(r * 1.12).toFixed(1)}" fill="none" stroke="${n.color}" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="4,3" />` +
+          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="${rimSw}" />` +
+          `<path d="${h1}" fill="none" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="1.5" class="pointer-events-none" />` +
+          `<path d="${h2}" fill="none" stroke="#FFFFFF" stroke-opacity="0.36" stroke-width="1.2" stroke-dasharray="2.5,2" class="pointer-events-none" />` +
+          `</g>`;
+      }
+      if (n.kind === 'mitochondria') {
+        const w = r * 2.2, h = r * 1.05;
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)}) rotate(-24)" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<rect x="${(-w / 2).toFixed(1)}" y="${(-h / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${(h / 2).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="${rimSw}" />` +
+          `<path d="M ${-w * 0.34},0 C ${-w * 0.26},${-h * 0.32} ${-w * 0.16},${-h * 0.32} ${-w * 0.12},0 C ${-w * 0.08},${h * 0.32} ${w * 0.02},${h * 0.32} ${w * 0.06},0 C ${w * 0.10},${-h * 0.32} ${w * 0.22},${-h * 0.32} ${w * 0.32},0" fill="none" stroke="#FFFFFF" stroke-opacity="0.78" stroke-width="1.4" stroke-linecap="round" class="pointer-events-none" />` +
+          `</g>`;
+      }
+      if (n.kind === 'golgi') {
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<path d="M ${-r * 0.95},${-r * 0.45} Q 0,${-r * 0.85} ${r * 0.95},${-r * 0.42} Q 0,${-r * 0.48} ${-r * 0.95},${-r * 0.45} Z" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<path d="M ${-r * 1.08},0 Q 0,${-r * 0.42} ${r * 1.08},0 Q 0,${-r * 0.04} ${-r * 1.08},0 Z" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.2" />` +
+          `<path d="M ${-r * 0.88},${r * 0.46} Q 0,${r * 0.10} ${r * 0.88},${r * 0.48} Q 0,${r * 0.44} ${-r * 0.88},${r * 0.46} Z" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<circle cx="${(r * 1.15).toFixed(1)}" cy="${(-r * 0.22).toFixed(1)}" r="${(r * 0.18).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="0.9" />` +
+          `<circle cx="${(r * 1.02).toFixed(1)}" cy="${(r * 0.36).toFixed(1)}" r="${(r * 0.16).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="0.9" />` +
+          `</g>`;
+      }
+      if (n.kind === 'er') {
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<path d="M ${-r * 0.55},${-r * 0.95} C ${-r * 1.15},${-r * 0.40} ${-r * 1.15},${r * 0.45} ${-r * 0.45},${r * 0.95} C ${-r * 0.18},${r * 0.72} ${-r * 0.65},${r * 0.35} ${-r * 0.65},0 C ${-r * 0.65},${-r * 0.35} ${-r * 0.22},${-r * 0.72} ${-r * 0.55},${-r * 0.95} Z" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.2" />` +
+          `<path d="M ${r * 0.10},${-r * 0.75} C ${-r * 0.45},${-r * 0.30} ${-r * 0.45},${r * 0.35} ${r * 0.15},${r * 0.75} C ${r * 0.42},${r * 0.55} 0,${r * 0.22} 0,0 C 0,${-r * 0.22} ${r * 0.38},${-r * 0.55} ${r * 0.10},${-r * 0.75} Z" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<circle cx="${(-r * 0.92).toFixed(1)}" cy="${(-r * 0.22).toFixed(1)}" r="1.6" fill="#FFFFFF" fill-opacity="0.8" />` +
+          `<circle cx="${(-r * 0.95).toFixed(1)}" cy="${(r * 0.18).toFixed(1)}" r="1.6" fill="#FFFFFF" fill-opacity="0.8" />` +
+          `<circle cx="${(-r * 0.72).toFixed(1)}" cy="${(r * 0.56).toFixed(1)}" r="1.6" fill="#FFFFFF" fill-opacity="0.8" />` +
+          `</g>`;
+      }
+      if (n.kind === 'centrosome') {
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<circle cx="0" cy="0" r="${(r * 1.15).toFixed(1)}" fill="${n.color}" fill-opacity="0.14" stroke="${n.color}" stroke-dasharray="2.5,2.5" stroke-width="1" />` +
+          `<rect x="${(-r * 0.75).toFixed(1)}" y="${(-r * 0.34).toFixed(1)}" width="${(r * 1.1).toFixed(1)}" height="${(r * 0.52).toFixed(1)}" rx="2.5" transform="rotate(24)" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<rect x="${(-r * 0.25).toFixed(1)}" y="${(-r * 0.20).toFixed(1)}" width="${(r * 1.1).toFixed(1)}" height="${(r * 0.52).toFixed(1)}" rx="2.5" transform="rotate(-66)" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `</g>`;
+      }
+      if (n.kind === 'vesicles') {
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<circle cx="${(-r * 0.42).toFixed(1)}" cy="${(r * 0.18).toFixed(1)}" r="${(r * 0.56).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<circle cx="${(r * 0.46).toFixed(1)}" cy="${(-r * 0.28).toFixed(1)}" r="${(r * 0.44).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<circle cx="${(r * 0.26).toFixed(1)}" cy="${(r * 0.52).toFixed(1)}" r="${(r * 0.38).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.0" />` +
+          `</g>`;
+      }
+      if (n.kind === 'junction') {
+        return `<g ${attr} transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<rect x="${(-r * 0.58).toFixed(1)}" y="${(-r * 0.85).toFixed(1)}" width="${(r * 0.46).toFixed(1)}" height="${(r * 1.7).toFixed(1)}" rx="3" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<rect x="${(r * 0.12).toFixed(1)}" y="${(-r * 0.85).toFixed(1)}" width="${(r * 0.46).toFixed(1)}" height="${(r * 1.7).toFixed(1)}" rx="3" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `<line x1="${(-r * 0.12).toFixed(1)}" y1="${(-r * 0.42).toFixed(1)}" x2="${(r * 0.12).toFixed(1)}" y2="${(-r * 0.42).toFixed(1)}" stroke="#FFFFFF" stroke-width="1.6" />` +
+          `<line x1="${(-r * 0.12).toFixed(1)}" y1="0" x2="${(r * 0.12).toFixed(1)}" y2="0" stroke="#FFFFFF" stroke-width="1.6" />` +
+          `<line x1="${(-r * 0.12).toFixed(1)}" y1="${(r * 0.42).toFixed(1)}" x2="${(r * 0.12).toFixed(1)}" y2="${(r * 0.42).toFixed(1)}" stroke="#FFFFFF" stroke-width="1.6" />` +
+          `</g>`;
+      }
+      if (n.kind === 'hub' || n.kind === 'root') {
+        const hexPts = [];
+        for (let k = 0; k < 6; k++) {
+          const a = (Math.PI / 3) * k - Math.PI / 6;
+          hexPts.push(`${(sx + Math.cos(a) * r * 1.24).toFixed(1)},${(sy + Math.sin(a) * r * 1.24).toFixed(1)}`);
+        }
+        return `<g ${attr} opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+          `<polygon points="${hexPts.join(' ')}" fill="${themePal.surface}" fill-opacity="0.88" stroke="${n.color}" stroke-width="${isFocused ? '2.4' : '1.6'}" />` +
+          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(r * 0.82).toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="1.1" />` +
+          `</g>`;
+      }
+      // Volumetric lit 3D orb (tissues, nucleoli, membrane, cytosol, nuclear membrane)
+      return `<g ${attr} opacity="${baseOp.toFixed(2)}"${glowAttr}>` +
+        (n.active ? `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(r * 1.25).toFixed(1)}" fill="none" stroke="${n.color}" stroke-opacity="0.32" stroke-width="1.1" />` : '') +
+        `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${gradFill}" stroke="${rimStroke}" stroke-width="${rimSw}" />` +
+        `<circle cx="${(sx - r * 0.30).toFixed(1)}" cy="${(sy - r * 0.32).toFixed(1)}" r="${Math.max(1.4, r * 0.24).toFixed(1)}" fill="#FFFFFF" fill-opacity="0.46" class="pointer-events-none" />` +
+        `</g>`;
+    }
+
     function stepAndRender3DViewport() {
+      const panel = document.getElementById('tab-panel-physics3d');
       const svg = document.getElementById('hpa-3d-physics-viewport');
-      if (svg) {
-        const W = 760, H = 420;
+      if (svg && (!panel || !panel.classList.contains('hidden')) && (!physicsState.paused || physicsState.dirty)) {
+        physicsState.dirty = false;
+        const W = 840, H = 480;
         const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
         const themePal = getThemeTextPalette(isDark);
+        const borderCol = isDark ? '#292A30' : '#E7E5E4';
+        const lod = computeLodTier(physicsState.zoom, physicsState.lodMode);
+
+        const lodEl = document.getElementById('viewport-3d-lod-readout');
+        if (lodEl) {
+          lodEl.textContent = `Zoom: ${Math.round(physicsState.zoom * 100)}% | LOD: ${lodLabelName(lod)} | Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose`;
+        }
 
         if (!physicsState.paused) {
-          physicsState.rotY += 0.003 * physicsState.energy;
-          const t = performance.now() * 0.002;
+          physicsState.rotY += 0.0026 * physicsState.energy;
+          const t = performance.now() * 0.0018;
           physicsState.nodes.forEach((n, idx) => {
-            const targetX = n.anchorX + Math.sin(t + idx) * 3.8 * physicsState.energy;
-            const targetY = n.anchorY + Math.cos(t * 1.1 + idx) * 3.8 * physicsState.energy;
-            const targetZ = n.anchorZ + Math.sin(t * 0.8 + idx * 1.7) * 3.8 * physicsState.energy;
+            const amp = (n.kind === 'root' || n.kind === 'nucleoplasm') ? 1.2 : 3.2;
+            const targetX = n.anchorX + Math.sin(t + idx) * amp * physicsState.energy;
+            const targetY = n.anchorY + Math.cos(t * 1.1 + idx) * amp * physicsState.energy;
+            const targetZ = n.anchorZ + Math.sin(t * 0.8 + idx * 1.7) * amp * physicsState.energy;
             n.vx = (n.vx + (targetX - n.x) * 0.08) * 0.82;
             n.vy = (n.vy + (targetY - n.y) * 0.08) * 0.82;
             n.vz = (n.vz + (targetZ - n.z) * 0.08) * 0.82;
@@ -1608,74 +2179,170 @@
           });
         }
 
-        const parts = [];
+        const parts = [buildVizDefs('v3d', isDark)];
+
         if (physicsState.mode === 'CELL') {
-          [148, 52].forEach((shellR, sIdx) => {
-            const shellStroke = sIdx === 0 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo;
-            [-0.65, 0.0, 0.65].forEach(lat => {
+          // Translucent cellular atmosphere aura
+          const centerPr = project3DPoint(0, 0, 0, W, H);
+          parts.push(`<circle cx="${centerPr.sx.toFixed(1)}" cy="${centerPr.sy.toFixed(1)}" r="${(188 * centerPr.scale).toFixed(1)}" fill="url(#v3d-shell-aura)" class="pointer-events-none" />`);
+
+          // Depth-sorted 3D geodesic plasma shell + nuclear envelope shell
+          [
+            { R: 170, col: SEMANTIC_PALETTE.teal, lats: [-0.85, -0.42, 0, 0.42, 0.85], lons: 6, op: 0.24 },
+            { R: 62, col: SEMANTIC_PALETTE.indigo, lats: [-0.55, 0, 0.55], lons: 4, op: 0.28 }
+          ].forEach(shell => {
+            shell.lats.forEach(lat => {
               const pts = [];
-              for (let a = 0; a <= Math.PI * 2 + 0.15; a += 0.28) {
-                const px = Math.cos(a) * shellR * Math.cos(lat);
-                const py = Math.sin(lat) * shellR * 0.78;
-                const pz = Math.sin(a) * shellR * Math.cos(lat);
-                const pr = project3DPoint(px, py, pz, W, H);
+              for (let a = 0; a <= Math.PI * 2 + 0.16; a += 0.26) {
+                const pr = project3DPoint(
+                  Math.cos(a) * shell.R * Math.cos(lat),
+                  Math.sin(lat) * shell.R * 0.82,
+                  Math.sin(a) * shell.R * Math.cos(lat),
+                  W, H
+                );
                 pts.push(`${pr.sx.toFixed(1)},${pr.sy.toFixed(1)}`);
               }
-              parts.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${shellStroke}" stroke-opacity="0.22" stroke-width="1.1" />`);
+              parts.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${shell.col}" stroke-opacity="${shell.op}" stroke-width="1" class="pointer-events-none" />`);
             });
+            for (let m = 0; m < shell.lons; m++) {
+              const lon = (Math.PI * m) / shell.lons;
+              const pts = [];
+              for (let a = 0; a <= Math.PI * 2 + 0.18; a += 0.30) {
+                const pr = project3DPoint(
+                  Math.cos(a) * shell.R * Math.cos(lon),
+                  Math.sin(a) * shell.R * 0.82,
+                  Math.cos(a) * shell.R * Math.sin(lon),
+                  W, H
+                );
+                pts.push(`${pr.sx.toFixed(1)},${pr.sy.toFixed(1)}`);
+              }
+              parts.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${shell.col}" stroke-opacity="${(shell.op * 0.65).toFixed(2)}" stroke-width="0.85" stroke-dasharray="3,4" class="pointer-events-none" />`);
+            }
           });
+
+          // Projected 3D nuclear pore beads around nuclear shell
+          for (let p = 0; p < 10; p++) {
+            const a = (Math.PI * 2 * p) / 10;
+            const pr = project3DPoint(Math.cos(a) * 62, Math.sin(a * 2) * 16, Math.sin(a) * 62, W, H);
+            parts.push(`<circle cx="${pr.sx.toFixed(1)}" cy="${pr.sy.toFixed(1)}" r="${Math.max(1.6, 2.5 * pr.scale).toFixed(1)}" fill="${themePal.surface}" stroke="${SEMANTIC_PALETTE.indigo}" stroke-width="1" opacity="0.72" class="pointer-events-none" />`);
+          }
         }
 
-        physicsState.edges.forEach(([i, j, edgeCol]) => {
+        // Curved quadratic Bezier 3D structural filaments
+        physicsState.edges.forEach(([i, j, edgeCol, isPrimary]) => {
           const n1 = physicsState.nodes[i], n2 = physicsState.nodes[j];
           if (!n1 || !n2) return;
           const p1 = project3DPoint(n1.x, n1.y, n1.z, W, H);
           const p2 = project3DPoint(n2.x, n2.y, n2.z, W, H);
+          const midX = (p1.sx + p2.sx) / 2;
+          const midY = (p1.sy + p2.sy) / 2 - 14;
           const safeCol = safeHexColor(edgeCol, SEMANTIC_PALETTE.teal);
-          parts.push(`<line x1="${p1.sx.toFixed(1)}" y1="${p1.sy.toFixed(1)}" x2="${p2.sx.toFixed(1)}" y2="${p2.sy.toFixed(1)}" stroke="${safeCol}" stroke-opacity="0.35" stroke-width="1.2" />`);
+          const edgeOp = isPrimary ? 0.42 : 0.18;
+          parts.push(`<path d="M ${p1.sx.toFixed(1)},${p1.sy.toFixed(1)} Q ${midX.toFixed(1)},${midY.toFixed(1)} ${p2.sx.toFixed(1)},${p2.sy.toFixed(1)}" fill="none" stroke="${safeCol}" stroke-opacity="${edgeOp}" stroke-width="${isPrimary ? '1.35' : '0.9'}" class="pointer-events-none" />`);
         });
 
+        // Depth-sorted volumetric 3D nodes
         const projList = physicsState.nodes.map((n, idx) => {
           const p = project3DPoint(n.x, n.y, n.z, W, H);
-          return { node: n, idx: idx, sx: p.sx, sy: p.sy, r: Math.max(3.5, n.radius * p.scale), depth: p.depth };
+          return { node: n, idx: idx, sx: p.sx, sy: p.sy, r: Math.max(4.0, n.radius * p.scale), depth: p.depth };
         }).sort((a, b) => b.depth - a.depth);
         physicsState.projectedNodes = projList;
 
-        const textStroke = themePal.primary;
-        const mutedStroke = themePal.secondary;
         projList.forEach(item => {
-          const n = item.node;
-          const op = n.active ? '0.88' : '0.28';
-          const sw = n.active ? '1.8' : '1';
-          const safeFill = safeHexColor(n.color, SEMANTIC_PALETTE.teal);
-          parts.push(
-            `<circle cx="${item.sx.toFixed(1)}" cy="${item.sy.toFixed(1)}" r="${item.r.toFixed(1)}" ` +
-            `fill="${safeFill}" fill-opacity="${op}" stroke="${n.active ? textStroke : mutedStroke}" stroke-width="${sw}" ` +
-            `class="cursor-pointer" data-3d-idx="${item.idx}" />`
-          );
-          if (n.active || physicsState.mode === 'CELL') {
-            parts.push(
-              `<text x="${item.sx.toFixed(1)}" y="${(item.sy - item.r - 5).toFixed(1)}" text-anchor="middle" ` +
-              `font-family="var(--font-mono)" font-size="10" font-weight="${n.active ? '600' : '400'}" fill="${n.active ? textStroke : mutedStroke}" class="pointer-events-none">${escapeHtml(n.name)}</text>`
-            );
-          }
+          parts.push(render3DOrganelleGlyph(item, 'v3d', isDark, themePal));
         });
 
+        // Specular orbiting active-localization particles
         physicsState.particles.forEach(pt => {
           if (!physicsState.paused) pt.angle += pt.speed * physicsState.energy;
           const parent = physicsState.nodes[pt.parentIdx];
           if (!parent) return;
           const px = parent.x + Math.cos(pt.angle) * pt.dist;
-          const py = parent.y + Math.sin(pt.angle * 1.3) * (pt.dist * 0.55);
+          const py = parent.y + Math.sin(pt.angle * 1.2) * (pt.dist * pt.tilt);
           const pz = parent.z + Math.sin(pt.angle) * pt.dist;
           const pr = project3DPoint(px, py, pz, W, H);
-          const safePtCol = safeHexColor(pt.color, SEMANTIC_PALETTE.emerald);
-          parts.push(`<circle cx="${pr.sx.toFixed(1)}" cy="${pr.sy.toFixed(1)}" r="${Math.max(1.8, 2.8 * pr.scale).toFixed(1)}" fill="${safePtCol}" class="pointer-events-none" />`);
+          const prR = Math.max(2.0, 3.0 * pr.scale);
+          parts.push(`<circle cx="${pr.sx.toFixed(1)}" cy="${pr.sy.toFixed(1)}" r="${prR.toFixed(1)}" fill="${orbGradForHex('v3d', pt.color)}" class="pointer-events-none" />`);
+        });
+
+        // Zoom-adaptive + collision-avoided pill labels (avoiding active 3D organelle/hub cores)
+        const labelCandidates = [];
+        const obs3d = [];
+        projList.forEach(item => {
+          const n = item.node;
+          if (n.active || n.kind === 'hub' || n.kind === 'root' || n.kind === 'nucleoplasm') {
+            const padR = Math.min(28, item.r * 0.92);
+            obs3d.push({ x: item.sx - padR, y: item.sy - padR, w: padR * 2, h: padR * 2 });
+          }
+          const isHoverOrSel = (item.idx === physicsState.hoverIdx || item.idx === physicsState.selectedIdx);
+          let include = false;
+          let prio = 80;
+          if (isHoverOrSel) {
+            include = true;
+            prio = 1000;
+          } else if (physicsState.mode === 'CELL') {
+            if (n.tier === 'MAIN') { include = true; prio = 600; }
+            else if (n.tier === 'ADD') { include = (lod !== 'OVERVIEW'); prio = 460; }
+            else { include = (lod === 'DETAILED' || (lod === 'STANDARD' && item.depth < 25)); prio = 220 - item.depth * 0.5; }
+          } else {
+            if (n.kind === 'root') { include = true; prio = 700; }
+            else if (n.kind === 'hub') { include = true; prio = 520 - item.depth * 0.3; }
+            else if (lod === 'DETAILED') { include = true; prio = 180 + (n.score || 0) * 40 - item.depth * 0.2; }
+            else if (lod === 'STANDARD' && n.score >= 3) { include = true; prio = 310 - item.depth * 0.2; }
+          }
+
+          if (include) {
+            const showSub = isHoverOrSel || lod === 'DETAILED';
+            const pillBorder = isHoverOrSel ? themePal.teal : (n.active ? n.color : (isDark ? '#3B3D47' : '#CBD5E1'));
+            labelCandidates.push({
+              x: item.sx,
+              y: item.sy - item.r - (showSub ? 22 : 16),
+              anchorX: item.sx,
+              anchorY: item.sy - item.r,
+              text: n.name,
+              subtext: showSub ? (n.metricSub || '') : '',
+              priority: prio,
+              force: isHoverOrSel,
+              bold: isHoverOrSel || n.tier === 'MAIN' || n.kind === 'hub' || n.kind === 'root',
+              borderColor: pillBorder,
+              textColor: isHoverOrSel ? themePal.teal : (n.active ? themePal.primary : themePal.secondary)
+            });
+          }
+        });
+
+        const placedLabels = placeNonOverlappingLabels(
+          labelCandidates,
+          { x0: 10, y0: 10, x1: W - 10, y1: H - 10 },
+          5,
+          obs3d
+        );
+        placedLabels.forEach(pill => {
+          parts.push(renderPillBadge(pill, themePal, borderCol));
         });
 
         svg.innerHTML = parts.join('');
       }
       requestAnimationFrame(stepAndRender3DViewport);
+    }
+
+    function find3DNodeAtPointer(svg, clientX, clientY) {
+      if (!svg || !physicsState.projectedNodes.length) return -1;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return -1;
+      const scale = Math.min(rect.width / 840, rect.height / 480);
+      if (scale <= 0) return -1;
+      const offX = (rect.width - 840 * scale) / 2;
+      const offY = (rect.height - 480 * scale) / 2;
+      const vx = (clientX - rect.left - offX) / scale;
+      const vy = (clientY - rect.top - offY) / scale;
+      for (let i = physicsState.projectedNodes.length - 1; i >= 0; i--) {
+        const item = physicsState.projectedNodes[i];
+        const hitR = Math.max(12, item.r * 1.25);
+        if (Math.hypot(vx - item.sx, vy - item.sy) <= hitR) {
+          return item.idx;
+        }
+      }
+      return -1;
     }
 
     function bind3DViewportEvents() {
@@ -1685,14 +2352,36 @@
         const pauseBtn = document.getElementById('btn-3d-pause');
         if (pauseBtn) pauseBtn.textContent = 'Resume';
       }
+      let dragMoved = false;
       svg.addEventListener('click', e => {
+        if (dragMoved) {
+          dragMoved = false;
+          return;
+        }
         const target = e.target.closest('[data-3d-idx]');
-        if (!target) return;
-        const idx = Number(target.getAttribute('data-3d-idx'));
-        if (Number.isInteger(idx)) select3DNode(idx);
+        let idx = target ? Number(target.getAttribute('data-3d-idx')) : -1;
+        if (!Number.isInteger(idx) || idx < 0) {
+          idx = find3DNodeAtPointer(svg, e.clientX, e.clientY);
+        }
+        if (Number.isInteger(idx) && idx >= 0) select3DNode(idx);
+      });
+      svg.addEventListener('mousemove', e => {
+        if (physicsState.dragging) return;
+        const idx = find3DNodeAtPointer(svg, e.clientX, e.clientY);
+        if (physicsState.hoverIdx !== idx) {
+          physicsState.hoverIdx = idx;
+          physicsState.dirty = true;
+        }
+      });
+      svg.addEventListener('mouseleave', () => {
+        if (physicsState.hoverIdx !== -1) {
+          physicsState.hoverIdx = -1;
+          physicsState.dirty = true;
+        }
       });
       svg.addEventListener('mousedown', e => {
         physicsState.dragging = true;
+        dragMoved = false;
         physicsState.lastX = e.clientX;
         physicsState.lastY = e.clientY;
       });
@@ -1701,32 +2390,60 @@
         if (!physicsState.dragging) return;
         const dx = e.clientX - physicsState.lastX;
         const dy = e.clientY - physicsState.lastY;
+        if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
         physicsState.rotY += dx * 0.007;
         physicsState.rotX = Math.max(-1.2, Math.min(1.2, physicsState.rotX + dy * 0.007));
         physicsState.lastX = e.clientX;
         physicsState.lastY = e.clientY;
+        physicsState.dirty = true;
       });
       svg.addEventListener('wheel', e => {
         e.preventDefault();
-        physicsState.zoom = Math.max(0.55, Math.min(1.85, physicsState.zoom - e.deltaY * 0.001));
+        physicsState.zoom = Math.max(0.58, Math.min(2.35, physicsState.zoom - e.deltaY * 0.001));
+        physicsState.dirty = true;
       }, { passive: false });
     }
 
     /* =========================================================================
-       5. INTERACTIVE RELATIONSHIP NODE MAP (DETERMINISTIC BIPARTITE TOPOLOGY)
+       5. INTERACTIVE RELATIONSHIP NODE MAP (PROPORTIONAL SECTORS + BEZIER + LOD)
        ========================================================================= */
     const nodeMapState = {
       panX: 0,
       panY: 0,
       zoom: 1.0,
+      lodMode: 'AUTO',
+      hoverSystem: null,
+      hoverNodeIdx: -1,
       dragging: false,
       lastX: 0,
       lastY: 0
     };
     let relationshipNodeRegistry = [];
 
+    function computeProportionalSectors(sysMap) {
+      const names = Object.keys(sysMap || {});
+      if (!names.length) return [];
+      const gap = 0.065;
+      const totalGap = gap * names.length;
+      const usableRad = Math.max(0.5, Math.PI * 2 - totalGap);
+      const weights = names.map(name => {
+        const list = Array.isArray(sysMap[name]) ? sysMap[name] : [];
+        return Math.max(2.6, list.length);
+      });
+      const weightSum = weights.reduce((a, b) => a + b, 0);
+      let cursor = -Math.PI / 2;
+      return names.map((name, idx) => {
+        const span = (weights[idx] / weightSum) * usableRad;
+        const startAngle = cursor + gap / 2;
+        const endAngle = startAngle + span;
+        const midAngle = (startAngle + endAngle) / 2;
+        cursor += span + gap;
+        return { name, startAngle, endAngle, midAngle, span };
+      });
+    }
+
     function zoomNodeMap(factor) {
-      nodeMapState.zoom = Math.max(0.6, Math.min(2.2, nodeMapState.zoom * factor));
+      nodeMapState.zoom = Math.max(0.60, Math.min(2.60, nodeMapState.zoom * factor));
       renderRelationshipNodeMap();
     }
 
@@ -1734,6 +2451,13 @@
       nodeMapState.panX = 0;
       nodeMapState.panY = 0;
       nodeMapState.zoom = 1.0;
+      nodeMapState.hoverSystem = null;
+      nodeMapState.hoverNodeIdx = -1;
+      renderRelationshipNodeMap();
+    }
+
+    function setNodeMapLodMode(mode) {
+      nodeMapState.lodMode = (mode === 'MINIMAL' || mode === 'ALL') ? mode : 'AUTO';
       renderRelationshipNodeMap();
     }
 
@@ -1749,42 +2473,73 @@
     function renderRelationshipNodeMap() {
       const svg = document.getElementById('hpa-relationship-node-map');
       if (!svg) return;
-      const W = 1120, H = 400;
+      const W = 1240, H = 680;
       const cx = W / 2, cy = H / 2;
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const themePal = getThemeTextPalette(isDark);
-      const textPrimary = themePal.primary;
-      const textSecondary = themePal.secondary;
-      const surfaceColor = themePal.surface;
+      const borderCol = isDark ? '#292A30' : '#E7E5E4';
+      const lod = computeLodTier(nodeMapState.zoom, nodeMapState.lodMode);
+
+      const lodBadge = document.getElementById('nodemap-lod-readout');
+      if (lodBadge) {
+        lodBadge.textContent = `Zoom: ${Math.round(nodeMapState.zoom * 100)}% | LOD: ${lodLabelName(lod)}`;
+      }
 
       const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {};
-      const sysNames = Object.keys(sysMap);
+      const ptMap = Object.create(null);
+      ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(pt => {
+        if (pt && typeof pt.tissue === 'string') ptMap[pt.tissue.toLowerCase()] = Number(pt.rna_ntpm) || 0;
+      });
+
+      const sectors = computeProportionalSectors(sysMap);
+      const guides = [];
       const edges = [];
       const nodes = [];
+      const labelCandidates = [];
+      const nodeObstacles = [{ x: cx - 38, y: cy - 38, w: 76, h: 76 }];
       relationshipNodeRegistry = [];
 
-      const registerNode = (title, subtitle, details) => {
+      const registerNode = (title, subtitle, details, sysName) => {
         const idx = relationshipNodeRegistry.length;
-        relationshipNodeRegistry.push({ title: String(title || ''), subtitle: String(subtitle || ''), details: String(details || '') });
+        relationshipNodeRegistry.push({
+          title: String(title || ''),
+          subtitle: String(subtitle || ''),
+          details: String(details || ''),
+          sysName: sysName || null
+        });
         return idx;
       };
 
-      // Root Gene Node
+      // Subtle concentric orbital guide rings
+      const hubRx = 185, hubRy = 132;
+      const innerRx = 330, innerRy = 222;
+      const outerRx = 398, outerRy = 264;
+      guides.push(
+        `<ellipse cx="${cx}" cy="${cy}" rx="${hubRx}" ry="${hubRy}" fill="none" stroke="${borderCol}" stroke-opacity="0.72" stroke-dasharray="4,5" stroke-width="1" class="pointer-events-none" />`,
+        `<ellipse cx="${cx}" cy="${cy}" rx="${innerRx}" ry="${innerRy}" fill="none" stroke="${borderCol}" stroke-opacity="0.45" stroke-dasharray="2,6" stroke-width="1" class="pointer-events-none" />`,
+        `<ellipse cx="${cx}" cy="${cy}" rx="${outerRx}" ry="${outerRy}" fill="none" stroke="${borderCol}" stroke-opacity="0.32" stroke-dasharray="2,6" stroke-width="1" class="pointer-events-none" />`
+      );
+
+      // Root Gene Medallion
       const rootIdx = registerNode(
         dashboardData.gene_symbol || 'UNKNOWN',
         dashboardData.ensembl_id || '',
-        'Central queried human protein target'
+        'Central queried human protein target',
+        null
       );
       nodes.push(
-        `<circle cx="${cx}" cy="${cy}" r="22" fill="${SEMANTIC_PALETTE.indigo}" stroke="${textPrimary}" stroke-width="2" class="cursor-pointer" data-rel-idx="${rootIdx}" />` +
-        `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="11" font-weight="700" fill="#FFFFFF" class="pointer-events-none">${escapeHtml(dashboardData.gene_symbol)}</text>`
+        `<g class="cursor-pointer" data-rel-idx="${rootIdx}" filter="url(#nm-glow)">` +
+        `<circle cx="${cx}" cy="${cy}" r="35" fill="none" stroke="${SEMANTIC_PALETTE.indigo}" stroke-opacity="0.45" stroke-width="1.4" stroke-dasharray="4,3" />` +
+        `<circle cx="${cx}" cy="${cy}" r="28" fill="url(#nm-orb-indigo)" stroke="${themePal.primary}" stroke-width="2" />` +
+        `<text x="${cx}" y="${cy + 1}" text-anchor="middle" font-family="var(--font-mono)" font-size="11.5" font-weight="700" fill="#FFFFFF" class="pointer-events-none">${escapeHtml(dashboardData.gene_symbol)}</text>` +
+        `<text x="${cx}" y="${cy + 12}" text-anchor="middle" font-family="var(--font-mono)" font-size="7.5" fill="#E0E7FF" class="pointer-events-none">TARGET</text>` +
+        `</g>`
       );
 
-      sysNames.forEach((sysName, sIdx) => {
-        const angle = (Math.PI * 2 * sIdx) / Math.max(1, sysNames.length) - Math.PI / 2;
-        const rx = 185, ry = 105;
-        const hx = cx + Math.cos(angle) * rx;
-        const hy = cy + Math.sin(angle) * ry;
+      const hasHoverBranch = Boolean(nodeMapState.hoverSystem);
+
+      sectors.forEach(sec => {
+        const sysName = sec.name;
         const tissues = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
         const meanScore = tissues.length
           ? (tissues.reduce((acc, item) => acc + (Number(item.score) || 0), 0) / tissues.length)
@@ -1792,53 +2547,168 @@
         const hubColor = meanScore >= 2.2
           ? SEMANTIC_PALETTE.rose
           : (meanScore >= 1.5 ? SEMANTIC_PALETTE.indigo : (meanScore >= 0.5 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.amber));
+        const isBranchFocused = !hasHoverBranch || nodeMapState.hoverSystem === sysName;
+        const branchOp = isBranchFocused ? 1.0 : 0.17;
 
+        const hx = cx + Math.cos(sec.midAngle) * hubRx;
+        const hy = cy + Math.sin(sec.midAngle) * hubRy;
+
+        // Curved cubic Bezier ribbon from Root to Organ System Hub
+        const rCtrl1x = cx + Math.cos(sec.midAngle - 0.14) * (hubRx * 0.48);
+        const rCtrl1y = cy + Math.sin(sec.midAngle - 0.14) * (hubRy * 0.48);
+        const rCtrl2x = cx + Math.cos(sec.midAngle + 0.08) * (hubRx * 0.78);
+        const rCtrl2y = cy + Math.sin(sec.midAngle + 0.08) * (hubRy * 0.78);
         edges.push(
-          `<line x1="${cx}" y1="${cy}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="${hubColor}" stroke-opacity="0.40" stroke-width="1.5" />`
+          `<path d="M ${cx},${cy} C ${rCtrl1x.toFixed(1)},${rCtrl1y.toFixed(1)} ${rCtrl2x.toFixed(1)},${rCtrl2y.toFixed(1)} ${hx.toFixed(1)},${hy.toFixed(1)}" ` +
+          `fill="none" stroke="${hubColor}" stroke-opacity="${(isBranchFocused ? 0.62 : 0.12).toFixed(2)}" stroke-width="${isBranchFocused ? '2.2' : '1.2'}" class="pointer-events-none" />`
         );
 
+        const nTis = tissues.length;
+        const useDualTier = nTis >= 6;
         tissues.forEach((t, tIdx) => {
-          const spread = (tIdx - (tissues.length - 1) / 2) * 0.13;
-          const tAngle = angle + spread;
-          const tx = cx + Math.cos(tAngle) * (rx + 145 + (tIdx % 2) * 26);
-          const ty = cy + Math.sin(tAngle) * (ry + 58 + (tIdx % 2) * 16);
+          const frac = nTis > 1 ? (tIdx / (nTis - 1)) : 0.5;
+          const tAngle = sec.startAngle + frac * sec.span;
+          const isOuter = useDualTier && (tIdx % 2 === 1);
+          const rxUse = isOuter ? outerRx : innerRx;
+          const ryUse = isOuter ? outerRy : innerRy;
+          const tx = cx + Math.cos(tAngle) * rxUse;
+          const ty = cy + Math.sin(tAngle) * ryUse;
+
           const scoreNum = Number(t.score) || 0;
+          const tisStr = String(t.tissue || '');
+          const ntpm = ptMap[tisStr.toLowerCase()] || 0;
           const tCol = scoreNum === 3
             ? SEMANTIC_PALETTE.rose
-            : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : textSecondary));
+            : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : themePal.secondary));
+
+          // Smooth curved cubic Bezier branch from Organ Hub to Tissue Leaf
+          const c1x = hx + Math.cos(sec.midAngle) * 56;
+          const c1y = hy + Math.sin(sec.midAngle) * 40;
+          const c2x = cx + Math.cos(tAngle) * (rxUse - 52);
+          const c2y = cy + Math.sin(tAngle) * (ryUse - 36);
+          const edgeSw = scoreNum >= 3 ? 1.8 : (scoreNum === 2 ? 1.35 : 0.95);
+          const edgeOp = isBranchFocused ? (scoreNum >= 2 ? 0.55 : 0.30) : 0.08;
           edges.push(
-            `<line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${tCol}" stroke-opacity="0.34" stroke-width="1" />`
+            `<path d="M ${hx.toFixed(1)},${hy.toFixed(1)} C ${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${tx.toFixed(1)},${ty.toFixed(1)}" ` +
+            `fill="none" stroke="${tCol}" stroke-opacity="${edgeOp.toFixed(2)}" stroke-width="${edgeSw}" class="pointer-events-none" />`
           );
-          const tisStr = String(t.tissue || '');
+
           const nodeIdx = registerNode(
             tisStr.toUpperCase(),
-            `${sysName} | ${t.uberon_id || ''}`,
-            `IHC Level: ${t.level || ''} (Score ${scoreNum}) in ${t.cell_type || ''}`
+            `${sysName} | ${t.uberon_id || ''} | IHC: ${t.level || ''} (${scoreNum})`,
+            `Cell type: ${t.cell_type || ''} | Consensus RNA: ${ntpm.toFixed(1)} nTPM`,
+            sysName
           );
+          const isNodeHover = (nodeIdx === nodeMapState.hoverNodeIdx);
+          const orbR = scoreNum === 3 ? 8.5 : (scoreNum === 2 ? 7.2 : (scoreNum === 1 ? 6.0 : 5.0));
+          const rnaHaloR = orbR + Math.min(6.5, Math.log2(ntpm + 1) * 1.15);
+
+          let innerGlyph = '';
+          if (scoreNum === 3) {
+            innerGlyph = `<circle cx="${(tx - orbR * 0.28).toFixed(1)}" cy="${(ty - orbR * 0.28).toFixed(1)}" r="2.2" fill="#FFFFFF" fill-opacity="0.65" class="pointer-events-none" />`;
+          } else if (scoreNum === 2) {
+            innerGlyph = `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${(orbR * 0.45).toFixed(1)}" fill="none" stroke="#FFFFFF" stroke-opacity="0.78" stroke-width="1.2" class="pointer-events-none" />`;
+          } else if (scoreNum === 0) {
+            innerGlyph = `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${(orbR * 0.52).toFixed(1)}" fill="${themePal.surface}" class="pointer-events-none" />`;
+          }
+
           nodes.push(
-            `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${scoreNum >= 2 ? 6.5 : 4.5}" fill="${tCol}" stroke="${surfaceColor}" stroke-width="1.2" class="cursor-pointer" data-rel-idx="${nodeIdx}" />`
+            `<g class="cursor-pointer" data-rel-idx="${nodeIdx}" data-rel-sys="${escapeHtml(sysName)}" opacity="${branchOp.toFixed(2)}"${(scoreNum === 3 || isNodeHover) ? ' filter="url(#nm-glow)"' : ''}>` +
+            (ntpm >= 10 ? `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${rnaHaloR.toFixed(1)}" fill="none" stroke="${tCol}" stroke-opacity="0.30" stroke-width="1.1" />` : '') +
+            `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${orbR.toFixed(1)}" fill="${scoreNum === 0 ? themePal.surface : orbGradForHex('nm', tCol)}" stroke="${isNodeHover ? themePal.primary : (scoreNum === 0 ? themePal.secondary : themePal.surface)}" stroke-width="${isNodeHover ? '2.2' : '1.3'}"${scoreNum === 0 ? ' stroke-dasharray="2.5,2"' : ''} />` +
+            `${innerGlyph}</g>`
           );
-          if (scoreNum >= 2 || tissues.length <= 3) {
-            nodes.push(
-              `<text x="${tx.toFixed(1)}" y="${(ty - 8).toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="${textSecondary}" class="pointer-events-none">${escapeHtml(tisStr)}</text>`
-            );
+          nodeObstacles.push({ x: tx - orbR - 2, y: ty - orbR - 2, w: (orbR + 2) * 2, h: (orbR + 2) * 2 });
+
+          // Adaptive tissue label candidate positioned cleanly outside the outer arc
+          const showTissue = isNodeHover || (nodeMapState.hoverSystem === sysName) ||
+            (lod === 'DETAILED') ||
+            (lod === 'STANDARD' && (scoreNum >= 3 || nTis <= 3));
+          if (showTissue) {
+            const cosA = Math.cos(tAngle);
+            const sinA = Math.sin(tAngle);
+            const align = cosA > 0.25 ? 'left' : (cosA < -0.25 ? 'right' : 'center');
+            const offsetR = orbR + 18;
+            const lx = tx + cosA * offsetR;
+            const ly = ty + sinA * (orbR + 16);
+            const showSub = isNodeHover || lod === 'DETAILED';
+            const pillBorder = isNodeHover ? themePal.teal : (scoreNum >= 2 ? tCol : (isDark ? '#3B3D47' : '#CBD5E1'));
+            labelCandidates.push({
+              x: lx,
+              y: ly,
+              anchorX: tx + cosA * orbR,
+              anchorY: ty + sinA * orbR,
+              align: align,
+              text: tisStr,
+              subtext: showSub ? `${t.level} (${scoreNum}) | ${ntpm.toFixed(0)} nTPM` : '',
+              priority: isNodeHover ? 1000 : ((nodeMapState.hoverSystem === sysName ? 420 : 180) + scoreNum * 45),
+              force: isNodeHover,
+              bold: isNodeHover || scoreNum >= 3,
+              borderColor: pillBorder,
+              textColor: isNodeHover ? themePal.teal : (scoreNum >= 2 ? themePal.primary : themePal.secondary)
+            });
           }
         });
 
+        // Organ System Hub Medallion with Perimeter Mean-Score Arc Gauge (0..3.0)
         const sysIdx = registerNode(
           sysName,
           `Mean IHC Score: ${meanScore.toFixed(2)} / 3.00`,
-          `${tissues.length} profiled tissues in ${sysName}`
+          `${tissues.length} profiled tissues in ${sysName}`,
+          sysName
         );
+        const gaugeDeg = Math.max(8, (meanScore / 3.0) * 359.0);
+        const isSysHover = (nodeMapState.hoverSystem === sysName);
         nodes.push(
-          `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="11" fill="${hubColor}" stroke="${surfaceColor}" stroke-width="1.5" class="cursor-pointer" data-rel-idx="${sysIdx}" />` +
-          `<text x="${hx.toFixed(1)}" y="${(hy - 14).toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="10" font-weight="700" fill="${textPrimary}" class="pointer-events-none">${escapeHtml(sysName)}</text>`
+          `<g class="cursor-pointer" data-rel-idx="${sysIdx}" data-rel-sys="${escapeHtml(sysName)}" opacity="${branchOp.toFixed(2)}"${isSysHover ? ' filter="url(#nm-glow)"' : ''}>` +
+          `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="18" fill="${themePal.surface}" stroke="${borderCol}" stroke-width="2.4" />` +
+          `<path d="${describeArcPath(hx, hy, 18, 0, gaugeDeg)}" fill="none" stroke="${hubColor}" stroke-width="3.2" stroke-linecap="round" class="pointer-events-none" />` +
+          `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="12.5" fill="${orbGradForHex('nm', hubColor)}" stroke="${themePal.surface}" stroke-width="1.4" />` +
+          `<text x="${hx.toFixed(1)}" y="${(hy + 3.5).toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" font-weight="700" fill="#FFFFFF" class="pointer-events-none">${tissues.length}</text>` +
+          `</g>`
         );
+        nodeObstacles.push({ x: hx - 21, y: hy - 21, w: 42, h: 42 });
+
+        // Organ Hub Pill Label placed cleanly outside the hub medallion ring (never covering hub count)
+        const cosM = Math.cos(sec.midAngle);
+        const sinM = Math.sin(sec.midAngle);
+        const hubSub = (lod === 'OVERVIEW' || lod === 'DETAILED' || isSysHover) ? `Mean ${meanScore.toFixed(2)} / 3.0` : '';
+        const hubVertOff = hubSub ? 38 : 33;
+        const hubAlign = Math.abs(cosM) > 0.55 ? (cosM > 0 ? 'left' : 'right') : 'center';
+        const hubBaseX = hubAlign === 'left' ? (hx + 24) : (hubAlign === 'right' ? (hx - 24) : hx);
+        const hubBaseY = hubAlign === 'center' ? (hy + (sinM >= 0 ? hubVertOff : -hubVertOff)) : (hy + sinM * 10);
+        labelCandidates.push({
+          x: hubBaseX,
+          y: hubBaseY,
+          anchorX: hx + cosM * 19,
+          anchorY: hy + sinM * 19,
+          align: hubAlign,
+          offsets: [
+            [0, 0], [0, -24], [0, 24], [28, -16], [-28, -16], [28, 16], [-28, 16],
+            [0, -40], [0, 40], [42, 0], [-42, 0], [42, -28], [-42, -28], [42, 28], [-42, 28]
+          ],
+          text: sysName,
+          subtext: hubSub,
+          priority: isSysHover ? 950 : 620,
+          force: isSysHover,
+          bold: true,
+          borderColor: hubColor,
+          textColor: themePal.primary
+        });
       });
+
+      const placedPills = placeNonOverlappingLabels(
+        labelCandidates,
+        { x0: 8, y0: 8, x1: W - 8, y1: H - 8 },
+        4,
+        nodeObstacles
+      );
+      const labelHtml = placedPills.map(p => renderPillBadge(p, themePal, borderCol)).join('');
 
       const tx = nodeMapState.panX + (W / 2) * (1 - nodeMapState.zoom);
       const ty = nodeMapState.panY + (H / 2) * (1 - nodeMapState.zoom);
-      svg.innerHTML = `<g transform="translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${nodeMapState.zoom.toFixed(3)})">${edges.join('')}${nodes.join('')}</g>`;
+      svg.innerHTML = buildVizDefs('nm', isDark) +
+        `<g transform="translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${nodeMapState.zoom.toFixed(3)})">${guides.join('')}${edges.join('')}${nodes.join('')}${labelHtml}</g>`;
     }
 
     function bindNodeMapEvents() {
@@ -1849,6 +2719,24 @@
         if (!target) return;
         const idx = Number(target.getAttribute('data-rel-idx'));
         if (Number.isInteger(idx)) inspectRelationshipNodeByIdx(idx);
+      });
+      svg.addEventListener('mouseover', e => {
+        const target = e.target.closest('[data-rel-idx]');
+        if (!target) return;
+        const idx = Number(target.getAttribute('data-rel-idx'));
+        const sys = target.getAttribute('data-rel-sys') || null;
+        if (nodeMapState.hoverNodeIdx !== idx || nodeMapState.hoverSystem !== sys) {
+          nodeMapState.hoverNodeIdx = Number.isInteger(idx) ? idx : -1;
+          nodeMapState.hoverSystem = sys;
+          renderRelationshipNodeMap();
+        }
+      });
+      svg.addEventListener('mouseleave', () => {
+        if (nodeMapState.hoverSystem !== null || nodeMapState.hoverNodeIdx !== -1) {
+          nodeMapState.hoverSystem = null;
+          nodeMapState.hoverNodeIdx = -1;
+          renderRelationshipNodeMap();
+        }
       });
       svg.addEventListener('mousedown', e => {
         nodeMapState.dragging = true;
@@ -1872,14 +2760,40 @@
     }
 
     /* =========================================================================
-       6. 2D QUANTITATIVE RNA-VS-PROTEIN SCATTER PLOT (EXACT GRIDLINE TOKENS)
+       6. 2D QUANTITATIVE RNA-VS-PROTEIN SCATTER PLOT (BEESWARM + GLYPHS + LOD)
        ========================================================================= */
+    const scatterState = {
+      zoom: 1.0,
+      lodMode: 'AUTO',
+      hoverIdx: -1
+    };
+
+    function zoomScatterPlot(factor) {
+      scatterState.zoom = Math.max(0.75, Math.min(2.6, scatterState.zoom * factor));
+      draw2DConcordanceScatter();
+    }
+
+    function resetScatterPlot() {
+      scatterState.zoom = 1.0;
+      scatterState.hoverIdx = -1;
+      draw2DConcordanceScatter();
+    }
+
+    function setScatterLodMode(mode) {
+      scatterState.lodMode = (mode === 'MINIMAL' || mode === 'ALL') ? mode : 'AUTO';
+      draw2DConcordanceScatter();
+    }
+
     function updateScatterHover(idx) {
       const pts = (dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || [];
       const p = pts[idx];
       if (!p) return;
       document.getElementById('scatter-hover-readout').textContent =
         `${String(p.tissue || '').toUpperCase()} | RNA: ${p.rna_ntpm} nTPM | IHC: ${p.protein_level} (Score ${p.protein_score}) | ${p.quadrant}`;
+      if (scatterState.hoverIdx !== idx) {
+        scatterState.hoverIdx = idx;
+        draw2DConcordanceScatter();
+      }
     }
 
     function bindScatterEvents() {
@@ -1893,69 +2807,205 @@
       };
       svg.addEventListener('mouseover', handlePoint);
       svg.addEventListener('click', handlePoint);
+      svg.addEventListener('mouseleave', () => {
+        if (scatterState.hoverIdx !== -1) {
+          scatterState.hoverIdx = -1;
+          draw2DConcordanceScatter();
+        }
+      });
+      svg.addEventListener('wheel', e => {
+        e.preventDefault();
+        zoomScatterPlot(e.deltaY < 0 ? 1.08 : 0.92);
+      }, { passive: false });
+    }
+
+    function renderScatterGlyph(sx, sy, quadrant, col, strokeBg, idx, isHover) {
+      const r = isHover ? 8.2 : 6.4;
+      const grad = orbGradForHex('sc', col);
+      const sw = isHover ? 2.1 : 1.3;
+      const glow = isHover ? ' filter="url(#sc-glow)"' : '';
+      const attr = `class="cursor-pointer" data-scatter-idx="${idx}"${glow}`;
+      if (quadrant === 'High Protein Stability / Secretion') {
+        const dPts = `${sx.toFixed(1)},${(sy - r).toFixed(1)} ${(sx + r).toFixed(1)},${sy.toFixed(1)} ${sx.toFixed(1)},${(sy + r).toFixed(1)} ${(sx - r).toFixed(1)},${sy.toFixed(1)}`;
+        return `<polygon points="${dPts}" fill="${grad}" stroke="${strokeBg}" stroke-width="${sw}" ${attr} />`;
+      }
+      if (quadrant === 'Concordant Low/Absent') {
+        return `<rect x="${(sx - r * 0.85).toFixed(1)}" y="${(sy - r * 0.85).toFixed(1)}" width="${(r * 1.7).toFixed(1)}" height="${(r * 1.7).toFixed(1)}" rx="2.4" fill="${grad}" stroke="${strokeBg}" stroke-width="${sw}" ${attr} />`;
+      }
+      if (quadrant === 'Potential Translational Repression') {
+        const tPts = `${sx.toFixed(1)},${(sy - r).toFixed(1)} ${(sx + r * 0.96).toFixed(1)},${(sy + r * 0.85).toFixed(1)} ${(sx - r * 0.96).toFixed(1)},${(sy + r * 0.85).toFixed(1)}`;
+        return `<polygon points="${tPts}" fill="${grad}" stroke="${strokeBg}" stroke-width="${sw}" ${attr} />`;
+      }
+      return `<g ${attr}><circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${grad}" stroke="${strokeBg}" stroke-width="${sw}" />` +
+        `<circle cx="${(sx - r * 0.28).toFixed(1)}" cy="${(sy - r * 0.30).toFixed(1)}" r="1.8" fill="#FFFFFF" fill-opacity="0.55" class="pointer-events-none" /></g>`;
     }
 
     function draw2DConcordanceScatter() {
       const svg = document.getElementById('concordance-scatter-viewport');
       if (!svg) return;
-      const W = 860, H = 320;
+      const W = 920, H = 380;
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const themePal = getThemeTextPalette(isDark);
-      const padL = 70, padR = 30, padT = 25, padB = 42;
+      const padL = 74, padR = 34, padT = 30, padB = 48;
       const plotW = W - padL - padR, plotH = H - padT - padB;
-      const maxLogX = 6.5;
-      const threshX = padL + (Math.log2(11) / maxLogX) * plotW;
-      const threshY = padT + plotH - (1.5 / 3.2) * plotH;
+      const maxLogX = 6.6 / Math.max(0.75, Math.min(2.6, scatterState.zoom > 1 ? Math.pow(scatterState.zoom, 0.35) : 1.0));
+      const threshX = padL + (Math.min(maxLogX, Math.log2(11)) / maxLogX) * plotW;
+      const scoreToY = scVal => padT + plotH - ((scVal + 0.48) / 3.96) * plotH;
+      const threshY = scoreToY(1.5);
+      const lod = computeLodTier(scatterState.zoom, scatterState.lodMode);
 
-      // Coordinate gridlines & axis tokens
       const gridColor = isDark ? '#292A30' : '#E7E5E4';
       const axisColor = themePal.secondary;
       const strokeBg = themePal.surface;
 
-      const parts = [];
+      const parts = [buildVizDefs('sc', isDark)];
+
+      // Translucent quadrant backdrop tints & dedicated top/bottom corner title strips
+      const tintOp = isDark ? '0.07' : '0.055';
+      parts.push(
+        `<rect x="${padL}" y="${padT}" width="${Math.max(0, threshX - padL).toFixed(1)}" height="${Math.max(0, threshY - padT).toFixed(1)}" fill="${SEMANTIC_PALETTE.amber}" fill-opacity="${tintOp}" />`,
+        `<rect x="${threshX.toFixed(1)}" y="${padT}" width="${Math.max(0, padL + plotW - threshX).toFixed(1)}" height="${Math.max(0, threshY - padT).toFixed(1)}" fill="${SEMANTIC_PALETTE.emerald}" fill-opacity="${tintOp}" />`,
+        `<rect x="${padL}" y="${threshY.toFixed(1)}" width="${Math.max(0, threshX - padL).toFixed(1)}" height="${Math.max(0, padT + plotH - threshY).toFixed(1)}" fill="${SEMANTIC_PALETTE.teal}" fill-opacity="${tintOp}" />`,
+        `<rect x="${threshX.toFixed(1)}" y="${threshY.toFixed(1)}" width="${Math.max(0, padL + plotW - threshX).toFixed(1)}" height="${Math.max(0, padT + plotH - threshY).toFixed(1)}" fill="${SEMANTIC_PALETTE.rose}" fill-opacity="${tintOp}" />`,
+        `<text x="${padL + 8}" y="${padT + 13}" font-family="var(--font-mono)" font-size="9.2" font-weight="700" fill="${themePal.amber}">[STABILITY] Diamond</text>`,
+        `<text x="${padL + plotW - 8}" y="${padT + 13}" text-anchor="end" font-family="var(--font-mono)" font-size="9.2" font-weight="700" fill="${themePal.emerald}">[CONCORDANT HIGH] Orb</text>`,
+        `<text x="${padL + 8}" y="${padT + plotH - 6}" font-family="var(--font-mono)" font-size="9.2" font-weight="700" fill="${themePal.teal}">[CONCORDANT LOW] Square</text>`,
+        `<text x="${padL + plotW - 8}" y="${padT + plotH - 6}" text-anchor="end" font-family="var(--font-mono)" font-size="9.2" font-weight="700" fill="${themePal.rose}">[REPRESSION] Triangle</text>`
+      );
+
       // Quantitative axis gridlines
       [1, 2, 3, 4, 5, 6].forEach(gx => {
+        if (gx > maxLogX) return;
         const xPos = padL + (gx / maxLogX) * plotW;
         parts.push(`<line x1="${xPos.toFixed(1)}" y1="${padT}" x2="${xPos.toFixed(1)}" y2="${padT + plotH}" stroke="${gridColor}" stroke-width="1" />`);
-        parts.push(`<text x="${xPos.toFixed(1)}" y="${padT + plotH + 16}" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="${axisColor}">${gx}.0</text>`);
+        parts.push(`<text x="${xPos.toFixed(1)}" y="${padT + plotH + 17}" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="${axisColor}">${gx}.0</text>`);
       });
 
       [0, 1, 2, 3].forEach(sc => {
-        const yPos = padT + plotH - (sc / 3.2) * plotH;
+        const yPos = scoreToY(sc);
         parts.push(`<line x1="${padL}" y1="${yPos.toFixed(1)}" x2="${padL + plotW}" y2="${yPos.toFixed(1)}" stroke="${gridColor}" stroke-width="1" />`);
         parts.push(`<text x="${padL - 10}" y="${(yPos + 4).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisColor}">Score ${sc}</text>`);
       });
 
       parts.push(
-        `<line x1="${threshX.toFixed(1)}" y1="${padT}" x2="${threshX.toFixed(1)}" y2="${padT + plotH}" stroke="${SEMANTIC_PALETTE.amber}" stroke-dasharray="4,4" stroke-width="1.2" />`,
-        `<line x1="${padL}" y1="${threshY.toFixed(1)}" x2="${padL + plotW}" y2="${threshY.toFixed(1)}" stroke="${SEMANTIC_PALETTE.amber}" stroke-dasharray="4,4" stroke-width="1.2" />`,
+        `<line x1="${threshX.toFixed(1)}" y1="${padT}" x2="${threshX.toFixed(1)}" y2="${padT + plotH}" stroke="${SEMANTIC_PALETTE.amber}" stroke-dasharray="4,4" stroke-width="1.3" />`,
+        `<line x1="${padL}" y1="${threshY.toFixed(1)}" x2="${padL + plotW}" y2="${threshY.toFixed(1)}" stroke="${SEMANTIC_PALETTE.amber}" stroke-dasharray="4,4" stroke-width="1.3" />`,
         `<polyline points="${padL},${padT} ${padL},${padT + plotH} ${padL + plotW},${padT + plotH}" fill="none" stroke="${axisColor}" stroke-width="1.5" />`,
-        `<text x="${padL + plotW / 2}" y="${H - 8}" text-anchor="middle" font-family="var(--font-mono)" font-size="11" fill="${axisColor}">Consensus Transcript Abundance log2(nTPM + 1)</text>`
+        `<text x="${padL + plotW / 2}" y="${H - 10}" text-anchor="middle" font-family="var(--font-mono)" font-size="11" fill="${axisColor}">Consensus Transcript Abundance log2(nTPM + 1) | Zoom: ${Math.round(scatterState.zoom * 100)}% | LOD: ${lodLabelName(lod)}</text>`
       );
 
+      // Deterministic beeswarm vertical de-overlapping per IHC score band
       const pts = (dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || [];
+      const placedPts = [];
+      const scatterObstacles = [];
+      const labelCandidates = [];
       pts.forEach((p, idx) => {
-        const lx = Math.min(maxLogX, Math.log2((Number(p.rna_ntpm) || 0) + 1));
-        const jitterY = ((idx % 5) - 2) * 3.5;
+        const rawLx = Math.log2((Number(p.rna_ntpm) || 0) + 1);
+        const lx = Math.min(maxLogX - 0.08, rawLx);
         const sx = padL + (lx / maxLogX) * plotW;
-        const sy = padT + plotH - ((Number(p.protein_score) || 0) / 3.2) * plotH + jitterY;
+        const scoreVal = Number(p.protein_score) || 0;
+        const baseY = scoreToY(scoreVal);
+        let sy = baseY;
+        const offsets = [0, -13, 13, -24, 24, -34, 34];
+        for (let k = 0; k < offsets.length; k++) {
+          const candY = Math.max(padT + 22, Math.min(padT + plotH - 22, baseY + offsets[k]));
+          const clash = placedPts.some(o => Math.hypot(o.sx - sx, o.sy - candY) < 13.0);
+          if (!clash) {
+            sy = candY;
+            break;
+          }
+        }
+        placedPts.push({ sx, sy });
+        scatterObstacles.push({ x: sx - 8, y: sy - 8, w: 16, h: 16 });
+
         let col = SEMANTIC_PALETTE.emerald;
         if (p.quadrant === 'Concordant Low/Absent') col = SEMANTIC_PALETTE.teal;
         else if (p.quadrant === 'High Protein Stability / Secretion') col = SEMANTIC_PALETTE.amber;
         else if (!p.concordant) col = SEMANTIC_PALETTE.rose;
 
-        parts.push(
-          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="5.5" fill="${col}" stroke="${strokeBg}" stroke-width="1.2" ` +
-          `class="cursor-pointer" data-scatter-idx="${idx}" />`
-        );
+        const isHover = (idx === scatterState.hoverIdx);
+        parts.push(renderScatterGlyph(sx, sy, p.quadrant, col, strokeBg, idx, isHover));
+
+        const isOutlier = !p.concordant || Number(p.rna_ntpm) >= 32;
+        const showLabel = isHover || (lod === 'DETAILED') || (lod === 'STANDARD' && isOutlier);
+        if (showLabel) {
+          const preferBelow = (scoreVal >= 3);
+          const prefY = preferBelow ? (sy + 26) : (sy - 24);
+          labelCandidates.push({
+            x: sx,
+            y: prefY,
+            anchorX: sx,
+            anchorY: preferBelow ? (sy + 7) : (sy - 7),
+            offsets: preferBelow
+              ? [[0, 0], [0, 12], [-28, 8], [28, 8], [0, 24], [-44, 14], [44, 14]]
+              : [[0, 0], [0, -12], [0, 44], [-28, -8], [28, -8], [-44, 0], [44, 0]],
+            text: String(p.tissue || ''),
+            subtext: (isHover || lod === 'DETAILED') ? `${Number(p.rna_ntpm || 0).toFixed(1)} nTPM | Score ${p.protein_score}` : '',
+            priority: isHover ? 1000 : ((!p.concordant ? 420 : 200) + Number(p.rna_ntpm || 0)),
+            force: isHover,
+            bold: isHover || !p.concordant,
+            borderColor: isHover ? themePal.teal : col,
+            textColor: isHover ? themePal.teal : themePal.primary
+          });
+        }
       });
+
+      const placedPills = placeNonOverlappingLabels(
+        labelCandidates,
+        { x0: padL + 4, y0: padT + 19, x1: padL + plotW - 4, y1: padT + plotH - 19 },
+        4,
+        scatterObstacles
+      );
+      placedPills.forEach(pill => {
+        parts.push(renderPillBadge(pill, themePal, gridColor));
+      });
+
       svg.innerHTML = parts.join('');
     }
 
     /* =========================================================================
-       7. SUBCELLULAR, ANATOMICAL HEATMAP MATRIX, CONCORDANCE & EXPLORER TABLES
+       7. SUBCELLULAR PAN/ZOOM, ANATOMICAL HEATMAP MATRIX, CONCORDANCE & EXPLORER
        ========================================================================= */
     let currentAnatomicalFilter = 'ALL';
+    const subcellState = {
+      panX: 0,
+      panY: 0,
+      zoom: 1.0,
+      dragging: false,
+      lastX: 0,
+      lastY: 0
+    };
+
+    function applySubcellTransform() {
+      const group = document.getElementById('subcell-pan-zoom-group');
+      const svg = document.getElementById('hpa-subcellular-schematic-svg');
+      const badge = document.getElementById('subcell-lod-readout');
+      if (group) {
+        const tx = subcellState.panX + 480 * (1 - subcellState.zoom);
+        const ty = subcellState.panY + 300 * (1 - subcellState.zoom);
+        group.setAttribute('transform', `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${subcellState.zoom.toFixed(3)})`);
+      }
+      if (svg) {
+        svg.classList.toggle('subcell-lod-overview', subcellState.zoom < 0.85);
+        svg.classList.toggle('subcell-lod-detailed', subcellState.zoom >= 1.20);
+      }
+      if (badge) {
+        const tier = computeLodTier(subcellState.zoom, 'AUTO');
+        badge.textContent = `Zoom: ${Math.round(subcellState.zoom * 100)}% | ${lodLabelName(tier)}`;
+      }
+    }
+
+    function zoomSubcellSvg(factor) {
+      subcellState.zoom = Math.max(0.68, Math.min(2.5, subcellState.zoom * factor));
+      applySubcellTransform();
+    }
+
+    function resetSubcellSvg() {
+      subcellState.panX = 0;
+      subcellState.panY = 0;
+      subcellState.zoom = 1.0;
+      applySubcellTransform();
+    }
 
     function highlightOrganelleById(svgId) {
       const el = document.getElementById(svgId);
@@ -1977,6 +3027,32 @@
           }
         });
       });
+      document.querySelectorAll('.subcell-callout[data-callout-for]').forEach(callout => {
+        const targetId = callout.getAttribute('data-callout-for');
+        callout.addEventListener('mouseenter', () => highlightOrganelleById(targetId));
+        callout.addEventListener('click', () => highlightOrganelleById(targetId));
+      });
+      const subSvg = document.getElementById('hpa-subcellular-schematic-svg');
+      if (subSvg) {
+        subSvg.addEventListener('mousedown', e => {
+          subcellState.dragging = true;
+          subcellState.lastX = e.clientX;
+          subcellState.lastY = e.clientY;
+        });
+        window.addEventListener('mouseup', () => { subcellState.dragging = false; });
+        window.addEventListener('mousemove', e => {
+          if (!subcellState.dragging) return;
+          subcellState.panX += (e.clientX - subcellState.lastX);
+          subcellState.panY += (e.clientY - subcellState.lastY);
+          subcellState.lastX = e.clientX;
+          subcellState.lastY = e.clientY;
+          applySubcellTransform();
+        });
+        subSvg.addEventListener('wheel', e => {
+          e.preventDefault();
+          zoomSubcellSvg(e.deltaY < 0 ? 1.08 : 0.92);
+        }, { passive: false });
+      }
       const goTbody = document.getElementById('go-annotation-tbody');
       if (goTbody) {
         goTbody.addEventListener('click', e => {
@@ -2180,6 +3256,7 @@
       initTheme();
       bindTabKeyboardNav();
       bindOrganelleListeners();
+      applySubcellTransform();
       bindScatterEvents();
       renderAnatomicalHeatmapMatrix('ALL');
       renderConcordanceTable();

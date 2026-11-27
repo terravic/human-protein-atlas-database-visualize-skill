@@ -69,8 +69,10 @@ All dashboard views balance information density with scannable layout structure,
 * **Tables:** Render numerical and tabular data in a monospaced font (`IBM Plex Mono` or `Geist Mono`) with `font-variant-numeric: tabular-nums` and thin horizontal row dividers.
 * **3D and Network Visualizations:**
   * Use interactive 3D molecular or structural views where spatial geometry directly informs analysis, paired with a software projection fallback when hardware WebGL is unavailable.
+  * Render structural and organelle nodes as detailed volumetric SVG illustrations (radial specular lighting gradients, soft active-state glow filters, anatomical organelle forms such as chromatin helices, mitochondrial cristae, rough ER cisternae with ribosomes, stacked Golgi cisternae, orthogonal centriole barrels, double lipid membranes, and hexagonal hub collars) rather than flat primitive circles.
   * Use clear, domain-accurate component titles such as "Interactive Relationship Node Map" and "Structural Data Diagram."
-  * Keep layout and edge calculations deterministic and fast to maintain responsive pan and zoom performance.
+  * Keep layout and edge calculations deterministic and fast to maintain responsive pan and zoom performance, allocating proportional angular sectors and staggered multi-ring tiers so dense clusters never collide.
+  * Apply zoom-adaptive level-of-detail (LOD) typography (`Overview` `< 85%`, `Standard` `85%–130%`, `Detailed` `>= 130%`) with manual override (`Auto LOD` / `Minimal` / `All`), obstacle-aware 2D bounding-box collision avoidance, and opaque pill label backdrops with crisp leader lines so labels remain readable and uncluttered.
 
 ---
 
@@ -91,7 +93,8 @@ While container surfaces remain neutral and structured, charts, heatmaps, and ne
 ### Visualization Guidelines
 
 * **Matrices and Heatmaps:** Transition from the surface background tone through Teal (`#0F766E` / `#0D9488`) and **Vivid Indigo** (`#4F46E5`) to **Deep Rose** (`#E11D48`) with `>= 4.5:1` foreground text contrast in both themes.
-* **Network and Molecular Graphs:** Color nodes by category or validation state using the semantic palette above, with semi-transparent edge strokes derived from the connected node state.
+* **Network and Molecular Graphs:** Color nodes by category or validation state using the semantic palette above, shaded via `<radialGradient>` specular lighting, paired with curved cubic/quadratic Bezier edges, perimeter mean-score arc gauges on organ system hubs, non-color inner pattern distinctions across intensity levels, and hover branch focus dimming.
+* **Quantitative Scatter Plots:** Use distinct geometric glyph shapes per quadrant (orb, square, diamond, triangle) with deterministic beeswarm vertical de-overlapping per score band, subtle translucent quadrant backdrops, and symmetric axis margins so corner quadrant labels never intersect data glyphs.
 * **Chart Backgrounds and Gridlines:** Keep chart plot backgrounds transparent so they inherit the active light or dark surface color, and use subtle axis gridlines (`#E7E5E4` in light mode, `#292A30` in dark mode).
 
 ---
@@ -101,5 +104,6 @@ While container surfaces remain neutral and structured, charts, heatmaps, and ne
 1. Does the build produce a self-contained `dashboard.html` file with a restrictive Content-Security-Policy blocking external fonts, scripts, and cross-origin connections?
 2. Does the theme selector present the three side-by-side icon buttons (Sun for Light, Moon for Dark, Computer Monitor for System) with real-time OS theme tracking?
 3. Do both Light Mode and Dark Mode meet WCAG 2.2 AA contrast (`>= 4.5:1` normal text, `>= 3.0:1` UI controls) while preserving the surface, divider, and semantic graphic tokens in Sections 3 and 5?
-4. Do all interactive controls (tabs, file upload, organelle rows, SVG compartments, theme buttons) support keyboard navigation and visible `:focus-visible` rings?
-5. Does the dashboard display the live workspace data, provenance citations, and validation records without placeholder text?
+4. Do all interactive controls (tabs, file upload, organelle rows, SVG compartments, LOD selectors, theme buttons) support keyboard navigation and visible `:focus-visible` rings?
+5. Do all 2D and 3D visualizations render volumetric anatomical/structural SVG graphics with zero overlapping pill labels, zero node collisions, and zoom-adaptive LOD typography?
+6. Does the dashboard display the live workspace data, provenance citations, and validation records without placeholder text?

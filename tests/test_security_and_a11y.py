@@ -191,7 +191,7 @@ class TestSecurityControls(unittest.TestCase):
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{}}), true);\n"
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'BAD',tissue_ihc_summary:{}}), false);\n"
         )
-        proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=False)
+        proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f"Node helper tests failed: {proc.stderr}")
 
 
@@ -302,6 +302,211 @@ class TestAccessibilityAndHygiene(unittest.TestCase):
             for prefix in abs_prefixes:
                 self.assertNotIn(prefix, text, f"Absolute path prefix found in {p}")
             self.assertIsNone(emoji_re.search(text), f"Emoji/symbol found in {p}")
+
+
+class TestVisualizationCraftAndAdaptiveLod(unittest.TestCase):
+    """Verify volumetric SVG anatomy, non-crossing callouts, adaptive LOD, and zero-overlap spacing."""
+
+    @staticmethod
+    def _segments_intersect(
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        p3: tuple[float, float],
+        p4: tuple[float, float],
+    ) -> bool:
+        def ccw(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
+            return (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+
+        d1 = ccw(p3, p4, p1)
+        d2 = ccw(p3, p4, p2)
+        d3 = ccw(p1, p2, p3)
+        d4 = ccw(p1, p2, p4)
+        return ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and (
+            (d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)
+        )
+
+    def test_subcellular_svg_volumetric_anatomy_and_non_crossing_callouts(self) -> None:
+        """2D subcellular schematic must emit volumetric defs, anatomical details, and non-crossing callouts."""
+        raw = hpa_cli.get_subcellular_location("ENSG00000141510", mock=True)
+        enriched = vs.enrich_subcellular_data(raw)
+        svg_html = vs.render_subcellular_svg(enriched)
+
+        for required in [
+            'id="hpa-subcellular-schematic-svg"',
+            'viewBox="0 0 960 600"',
+            'id="subcell-main-grad"',
+            'id="subcell-add-grad"',
+            'id="subcell-inactive-grad"',
+            'id="subcell-active-glow"',
+            'id="subcell-pan-zoom-group"',
+            'id="subcell-callouts-layer"',
+            'class="subcell-go-sublabel"',
+            "Nucleoplasm [MAIN]",
+        ]:
+            self.assertIn(required, svg_html, f"Missing subcellular SVG feature: {required}")
+
+        callouts = re.findall(r'data-callout-for="([^"]+)"', svg_html)
+        self.assertEqual(len(callouts), 15, f"Expected 15 subcellular callouts, got {len(callouts)}")
+
+        # Parse all 15 leader polylines and assert zero pairwise segment intersections
+        polylines = re.findall(
+            r'data-callout-for="[^"]+"><polyline points="([^"]+)"',
+            svg_html,
+        )
+        self.assertEqual(len(polylines), 15)
+        segments_by_callout: list[list[tuple[tuple[float, float], tuple[float, float]]]] = []
+        for pts_str in polylines:
+            pts = [tuple(float(v) for v in pair.split(",")) for pair in pts_str.strip().split()]
+            segs = [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+            segments_by_callout.append(segs)
+
+        crossings = 0
+        for i in range(len(segments_by_callout)):
+            for j in range(i + 1, len(segments_by_callout)):
+                for s1 in segments_by_callout[i]:
+                    for s2 in segments_by_callout[j]:
+                        if self._segments_intersect(s1[0], s1[1], s2[0], s2[1]):
+                            crossings += 1
+        self.assertEqual(crossings, 0, f"Found {crossings} crossing subcellular callout leader lines")
+
+    def test_dashboard_lod_controls_and_expanded_viewboxes(self) -> None:
+        """Compiled dashboard must expose LOD controls and spacious viewBoxes for all 4 visualizations."""
+        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        for svg_id, vbox in [
+            ("hpa-3d-physics-viewport", "0 0 840 480"),
+            ("hpa-relationship-node-map", "0 0 1240 680"),
+            ("concordance-scatter-viewport", "0 0 920 380"),
+            ("hpa-subcellular-schematic-svg", "0 0 960 600"),
+        ]:
+            self.assertRegex(
+                html_text,
+                rf'<svg[^>]*id="{re.escape(svg_id)}"[^>]*viewBox="{re.escape(vbox)}"',
+                f"Missing expanded viewBox {vbox} on #{svg_id}",
+            )
+        for snippet in [
+            'id="lod-select-3d"',
+            'id="lod-select-nodemap"',
+            'id="lod-select-scatter"',
+            'id="viewport-3d-lod-readout"',
+            'id="nodemap-lod-readout"',
+            'id="subcell-lod-readout"',
+        ]:
+            self.assertIn(snippet, html_text, f"Missing dashboard visualization control: {snippet}")
+
+    def test_lod_tiers_collision_avoidance_and_rendered_layout_via_node(self) -> None:
+        """Verify adaptive LOD tiers, obstacle-aware label collision avoidance, and zero-overlap rendering."""
+        if shutil.which("node") is None:
+            self.skipTest("node runtime not installed")
+
+        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        data_match = re.search(
+            r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
+            html_text,
+            flags=re.DOTALL,
+        )
+        cat_match = re.search(
+            r'<script id="hpa-profiles-catalog" type="application/json">\s*(.*?)\s*</script>',
+            html_text,
+            flags=re.DOTALL,
+        )
+        scripts = re.findall(r"<script(?![^>]*application/json)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
+        self.assertIsNotNone(data_match)
+        self.assertIsNotNone(cat_match)
+        self.assertEqual(len(scripts), 1)
+
+        harness = (
+            "const vm = require('vm');\n"
+            "const assert = require('assert');\n"
+            "function makeEl(id) {\n"
+            "  const attrs = new Map();\n"
+            "  const classes = new Set();\n"
+            "  return {\n"
+            "    id, innerHTML: '', textContent: '', style: {}, className: '',\n"
+            "    classList: { add: c => classes.add(c), remove: c => classes.delete(c),\n"
+            "      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),\n"
+            "      contains: c => classes.has(c) },\n"
+            "    setAttribute: (k, v) => attrs.set(k, String(v)),\n"
+            "    getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),\n"
+            "    addEventListener: () => {}, querySelectorAll: () => [], closest: () => null,\n"
+            "    appendChild: () => {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 840, height: 480 })\n"
+            "  };\n"
+            "}\n"
+            "const els = new Map();\n"
+            "const getEl = id => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };\n"
+            f"getEl('hpa-dashboard-data').textContent = {json.dumps(data_match.group(1))};\n"
+            f"getEl('hpa-profiles-catalog').textContent = {json.dumps(cat_match.group(1))};\n"
+            "const docEl = makeEl('html'); docEl.setAttribute('data-theme', 'dark');\n"
+            "const ctx = {\n"
+            "  document: { documentElement: docEl, getElementById: getEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: makeEl, createTextNode: t => ({ textContent: t }) },\n"
+            "  window: { location: { origin: 'https://local.test', protocol: 'file:' }, scrollX: 0, scrollY: 0, scrollTo: () => {}, addEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener: () => {} }) },\n"
+            "  performance: { now: () => 1000 }, requestAnimationFrame: () => {}, setTimeout: () => {},\n"
+            "  localStorage: { getItem: () => null, setItem: () => {} },\n"
+            "  URL, Set, Map, Object, Array, Number, String, Boolean, Math, JSON, Date, RegExp, isFinite, parseFloat, parseInt\n"
+            "};\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext({json.dumps(scripts[0])}, ctx);\n"
+            # 1. Verify LOD tiers and overrides
+            "assert.strictEqual(ctx.computeLodTier(0.70, 'AUTO'), 'OVERVIEW');\n"
+            "assert.strictEqual(ctx.computeLodTier(1.00, 'AUTO'), 'STANDARD');\n"
+            "assert.strictEqual(ctx.computeLodTier(1.40, 'AUTO'), 'DETAILED');\n"
+            "assert.strictEqual(ctx.computeLodTier(2.00, 'MINIMAL'), 'OVERVIEW');\n"
+            "assert.strictEqual(ctx.computeLodTier(0.60, 'ALL'), 'DETAILED');\n"
+            # 2. Verify placeNonOverlappingLabels zero-overlap and obstacle avoidance
+            "const crowded = [];\n"
+            "for (let i = 0; i < 12; i++) {\n"
+            "  crowded.push({ x: 200, y: 150, text: 'Organelle_' + i, priority: 400 - i * 10 });\n"
+            "}\n"
+            "crowded.push({ x: 200, y: 150, text: 'Hovered', priority: 1000, force: true });\n"
+            "const obs = [{ x: 185, y: 135, w: 30, h: 30 }];\n"
+            "const placed = ctx.placeNonOverlappingLabels(crowded, { x0: 0, y0: 0, x1: 600, y1: 400 }, 4, obs);\n"
+            "assert.ok(placed.some(p => p.text === 'Hovered'), 'Forced hover label must be placed');\n"
+            "for (let i = 0; i < placed.length; i++) {\n"
+            "  for (let j = i + 1; j < placed.length; j++) {\n"
+            "    const a = placed[i], b = placed[j];\n"
+            "    const hit = !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);\n"
+            "    assert.strictEqual(hit, false, 'Placed pills must never overlap');\n"
+            "  }\n"
+            "}\n"
+            # 3. Verify computeProportionalSectors covers 10 organ systems without overlap
+            "const sysMap = vm.runInContext('dashboardData.tissue_ihc_summary.organ_systems', ctx);\n"
+            "const sectors = ctx.computeProportionalSectors(sysMap);\n"
+            "assert.strictEqual(sectors.length, 10);\n"
+            "for (let i = 0; i < sectors.length; i++) {\n"
+            "  assert.ok(sectors[i].endAngle > sectors[i].startAngle);\n"
+            "  if (i > 0) assert.ok(sectors[i].startAngle > sectors[i - 1].endAngle, 'Sectors must have positive gap');\n"
+            "}\n"
+            "const dig = sectors.find(s => s.name === 'Digestive');\n"
+            "const cv = sectors.find(s => s.name === 'Cardiovascular');\n"
+            "assert.ok(dig.span > cv.span, '11-tissue Digestive sector must receive wider arc than 1-tissue Cardiovascular');\n"
+            # 4. Verify live SVG renders across viewports & zoom levels have zero pill overlaps
+            "function countPillOverlaps(svgStr) {\n"
+            "  const ms = [...svgStr.matchAll(/<rect x=\"([-\\d.]+)\" y=\"([-\\d.]+)\" width=\"([\\d.]+)\" height=\"([\\d.]+)\" rx=\"4\\.5\"/g)];\n"
+            "  const boxes = ms.map(m => ({ x: parseFloat(m[1]), y: parseFloat(m[2]), w: parseFloat(m[3]), h: parseFloat(m[4]) }));\n"
+            "  let ov = 0;\n"
+            "  for (let i = 0; i < boxes.length; i++) {\n"
+            "    for (let j = i + 1; j < boxes.length; j++) {\n"
+            "      const a = boxes[i], b = boxes[j];\n"
+            "      if (!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)) ov++;\n"
+            "    }\n"
+            "  }\n"
+            "  return { count: boxes.length, overlaps: ov };\n"
+            "}\n"
+            "vm.runInContext(`physicsState.paused = true; physicsState.mode = 'CELL'; physicsState.zoom = 1.0; rebuild3DPhysicsScene(); physicsState.dirty = true; stepAndRender3DViewport();`, ctx);\n"
+            "const s3d = countPillOverlaps(getEl('hpa-3d-physics-viewport').innerHTML);\n"
+            "assert.ok(s3d.count >= 5 && s3d.overlaps === 0, '3D Cell pills overlap: ' + JSON.stringify(s3d));\n"
+            "vm.runInContext(`nodeMapState.zoom = 0.72; renderRelationshipNodeMap();`, ctx);\n"
+            "const nmOv = countPillOverlaps(getEl('hpa-relationship-node-map').innerHTML);\n"
+            "assert.strictEqual(nmOv.count, 10, 'Overview node map should place all 10 organ hub pills');\n"
+            "assert.strictEqual(nmOv.overlaps, 0, 'Overview node map pills must not overlap');\n"
+            "vm.runInContext(`nodeMapState.zoom = 1.0; renderRelationshipNodeMap();`, ctx);\n"
+            "const nmStd = countPillOverlaps(getEl('hpa-relationship-node-map').innerHTML);\n"
+            "assert.ok(nmStd.count >= 20 && nmStd.overlaps === 0, 'Standard node map pills overlap: ' + JSON.stringify(nmStd));\n"
+            "vm.runInContext(`scatterState.zoom = 1.45; draw2DConcordanceScatter();`, ctx);\n"
+            "const scDet = countPillOverlaps(getEl('concordance-scatter-viewport').innerHTML);\n"
+            "assert.ok(scDet.count >= 6 && scDet.overlaps === 0, 'Detailed scatter pills overlap: ' + JSON.stringify(scDet));\n"
+        )
+        proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Visualization craft Node tests failed: {proc.stderr}")
 
 
 if __name__ == "__main__":
