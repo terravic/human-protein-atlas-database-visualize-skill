@@ -20,8 +20,10 @@ import argparse
 import html
 import json
 import logging
+import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -43,25 +45,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("generate_dashboard")
 
-DEFAULT_CANCER_TYPES: List[Dict[str, Any]] = [
-    {"cancer": "Breast cancer", "high_medium_fraction": 0.45, "prognostic": "Non-prognostic", "p_value": 0.120},
-    {"cancer": "Colorectal cancer", "high_medium_fraction": 0.62, "prognostic": "Non-prognostic", "p_value": 0.085},
-    {"cancer": "Endometrial cancer", "high_medium_fraction": 0.40, "prognostic": "Favorable", "p_value": 0.00051},
-    {"cancer": "Glioma", "high_medium_fraction": 0.50, "prognostic": "Non-prognostic", "p_value": 0.140},
-    {"cancer": "Head and neck cancer", "high_medium_fraction": 0.55, "prognostic": "Unfavorable", "p_value": 0.00075},
-    {"cancer": "Liver cancer", "high_medium_fraction": 0.32, "prognostic": "Unfavorable", "p_value": 0.00062},
-    {"cancer": "Lung cancer", "high_medium_fraction": 0.58, "prognostic": "Non-prognostic", "p_value": 0.070},
-    {"cancer": "Lymphoma", "high_medium_fraction": 0.48, "prognostic": "Non-prognostic", "p_value": 0.190},
-    {"cancer": "Melanoma", "high_medium_fraction": 0.42, "prognostic": "Non-prognostic", "p_value": 0.220},
-    {"cancer": "Ovarian cancer", "high_medium_fraction": 0.68, "prognostic": "Non-prognostic", "p_value": 0.060},
-    {"cancer": "Pancreatic cancer", "high_medium_fraction": 0.52, "prognostic": "Unfavorable", "p_value": 0.00088},
-    {"cancer": "Prostate cancer", "high_medium_fraction": 0.25, "prognostic": "Non-prognostic", "p_value": 0.300},
-    {"cancer": "Renal cancer", "high_medium_fraction": 0.22, "prognostic": "Unfavorable", "p_value": 0.00059},
-    {"cancer": "Skin cancer", "high_medium_fraction": 0.60, "prognostic": "Non-prognostic", "p_value": 0.155},
-    {"cancer": "Stomach cancer", "high_medium_fraction": 0.57, "prognostic": "Non-prognostic", "p_value": 0.095},
-    {"cancer": "Testis cancer", "high_medium_fraction": 0.49, "prognostic": "Non-prognostic", "p_value": 0.260},
-    {"cancer": "Urothelial cancer", "high_medium_fraction": 0.61, "prognostic": "Non-prognostic", "p_value": 0.068},
-]
+ENSEMBL_ID_RE = re.compile(r"^ENSG\d{11}$")
 
 
 def detect_host_system_theme() -> str:
@@ -124,6 +108,15 @@ def build_dashboard_payload(
     concordance_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete JSON data island schema for dashboard.html."""
+    if not isinstance(atlas_entry, dict):
+        raise ValueError("atlas_entry must be a JSON object.")
+    if not isinstance(subcellular_data, dict):
+        raise ValueError("subcellular_data must be a JSON object.")
+    if not isinstance(tissue_data, dict):
+        raise ValueError("tissue_data must be a JSON object.")
+    if concordance_data is not None and not isinstance(concordance_data, dict):
+        raise ValueError("concordance_data must be a JSON object.")
+
     if "active_organelle_ids" not in subcellular_data:
         subcellular_summary = vs.enrich_subcellular_data(subcellular_data)
     else:
@@ -149,49 +142,63 @@ def build_dashboard_payload(
 
     raw_cancer = atlas_entry.get("Cancer prognostics")
     if isinstance(raw_cancer, dict):
+        cancer_list = raw_cancer.get("cancer_types")
         pathology_summary = {
-            "prognostic_status": raw_cancer.get("prognostic_status", "Unfavorable"),
-            "cancer_types_summary": raw_cancer.get(
-                "cancer_types_summary",
-                "Differential protein expression across 17 human cancer types.",
+            "prognostic_status": str(raw_cancer.get("prognostic_status") or "Not available"),
+            "cancer_types_summary": str(
+                raw_cancer.get("cancer_types_summary")
+                or "No cancer pathology summary reported in HPA entry."
             ),
-            "cancer_types": raw_cancer.get("cancer_types", DEFAULT_CANCER_TYPES),
+            "cancer_types": cancer_list if isinstance(cancer_list, list) else [],
+        }
+    elif isinstance(raw_cancer, str) and raw_cancer.strip():
+        pathology_summary = {
+            "prognostic_status": "Reported",
+            "cancer_types_summary": raw_cancer.strip(),
+            "cancer_types": [],
         }
     else:
         pathology_summary = {
-            "prognostic_status": "Unfavorable",
-            "cancer_types_summary": str(
-                raw_cancer
-                or "High expression associated with prognostic significance across solid tumors."
-            ),
-            "cancer_types": DEFAULT_CANCER_TYPES,
+            "prognostic_status": "Not available",
+            "cancer_types_summary": "No cancer pathology prognostic profile available for this HPA entry.",
+            "cancer_types": [],
         }
 
     synonyms = atlas_entry.get("Gene synonym") or []
     if isinstance(synonyms, str):
-        synonyms = [s.strip() for s in synonyms.split(",") if s.strip()]
+        synonyms = [s.strip() for s in re.split(r"[;,]", synonyms) if s.strip()]
+
+    protein_classes = atlas_entry.get("Protein class") or []
+    if isinstance(protein_classes, str):
+        protein_classes = [s.strip() for s in re.split(r"[;,]", protein_classes) if s.strip()]
 
     rna_agreement = atlas_entry.get("RNA_protein_agreement")
     if not isinstance(rna_agreement, dict):
         rna_agreement = {
-            "reliability": tissue_summary.get("verification", "Approved"),
+            "reliability": tissue_summary.get("verification", "Uncertain"),
             "description": "Consistency between RNA-seq consensus nTPM and antibody IHC staining",
         }
 
-    resolved_gene = gene_symbol or str(atlas_entry.get("Gene", "UNKNOWN"))
-    resolved_ensembl = str(atlas_entry.get("Ensembl") or tissue_summary.get("ensembl_id", "ENSG00000141510"))
+    resolved_gene = (gene_symbol or str(atlas_entry.get("Gene", "") or "")).strip() or "UNKNOWN"
+    resolved_ensembl = str(
+        atlas_entry.get("Ensembl")
+        or tissue_summary.get("ensembl_id")
+        or subcellular_summary.get("ensembl_id")
+        or ""
+    ).strip()
+    uniprot_val = str(atlas_entry.get("Uniprot") or "").strip() or "N/A"
     host_theme = detect_host_system_theme()
 
     return {
         "gene_symbol": resolved_gene,
         "ensembl_id": resolved_ensembl,
-        "uniprot_id": atlas_entry.get("Uniprot", "P04637"),
-        "gene_description": atlas_entry.get("Gene description", "Human proteome record"),
+        "uniprot_id": uniprot_val,
+        "gene_description": str(atlas_entry.get("Gene description") or "Human proteome record"),
         "gene_synonyms": synonyms,
-        "protein_classes": atlas_entry.get("Protein class", []),
-        "rna_tissue_specificity": atlas_entry.get("RNA tissue specificity", "Low tissue specificity"),
-        "rna_tissue_distribution": atlas_entry.get("RNA tissue distribution", "Detected in all"),
-        "validation_status": rna_agreement.get("reliability", "Approved"),
+        "protein_classes": protein_classes,
+        "rna_tissue_specificity": str(atlas_entry.get("RNA tissue specificity") or "Not reported"),
+        "rna_tissue_distribution": str(atlas_entry.get("RNA tissue distribution") or "Not reported"),
+        "validation_status": str(rna_agreement.get("reliability") or "Uncertain"),
         "system_theme": host_theme,
         "rna_protein_agreement": rna_agreement,
         "pipeline_provenance": {
@@ -222,7 +229,7 @@ def build_dashboard_payload(
         },
         "concordance_summary": {
             "concordance_score": concordance_summary.get("concordance_score", 0.0),
-            "concordance_classification": concordance_summary.get("concordance_classification", "High Concordance"),
+            "concordance_classification": concordance_summary.get("concordance_classification", "Insufficient RNA/IHC Data"),
             "quadrant_counts": concordance_summary.get("quadrant_counts", {}),
             "discordant_tissues": concordance_summary.get("discordant_tissues", []),
             "tissue_points": concordance_summary.get("tissue_points", []),
@@ -257,7 +264,7 @@ def _build_reference_catalog(primary_payload: Dict[str, Any]) -> Dict[str, Dict[
 
 def _safe_json_for_script_tag(obj: Any) -> str:
     """Serialize JSON safely for embedding inside HTML <script type='application/json'> elements."""
-    raw = json.dumps(obj, separators=(",", ":"))
+    raw = json.dumps(obj, separators=(",", ":"), allow_nan=False)
     return (
         raw.replace("&", "\\u0026")
         .replace("<", "\\u003c")
@@ -265,6 +272,13 @@ def _safe_json_for_script_tag(obj: Any) -> str:
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
+
+
+def _require_nonneg_int(container: Dict[str, Any], key: str, section: str) -> int:
+    val = container.get(key)
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"Dashboard payload '{section}.{key}' must be a non-negative integer.")
+    return val
 
 
 def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
@@ -275,6 +289,10 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
     for key in required_str_keys:
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             raise ValueError(f"Dashboard payload missing required non-empty string field: '{key}'.")
+    if not ENSEMBL_ID_RE.match(payload["ensembl_id"].strip()):
+        raise ValueError(
+            f"Dashboard payload has invalid 'ensembl_id': {payload['ensembl_id']!r}. Expected ^ENSG\\d{{11}}$."
+        )
     required_dict_keys = (
         "rna_protein_agreement",
         "subcellular_summary",
@@ -285,6 +303,53 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
     for key in required_dict_keys:
         if not isinstance(payload.get(key), dict):
             raise ValueError(f"Dashboard payload missing required object field: '{key}'.")
+
+    sub = payload["subcellular_summary"]
+    for list_key in ("main_locations", "additional_locations", "locations_all", "active_organelle_ids"):
+        if not isinstance(sub.get(list_key), list):
+            raise ValueError(f"Dashboard payload 'subcellular_summary.{list_key}' must be a list.")
+    if "annotations" in sub and not isinstance(sub["annotations"], list):
+        raise ValueError("Dashboard payload 'subcellular_summary.annotations' must be a list.")
+
+    ihc = payload["tissue_ihc_summary"]
+    for count_key in (
+        "total_tissues_profiled",
+        "high_expression_count",
+        "medium_expression_count",
+        "low_expression_count",
+        "not_detected_count",
+    ):
+        _require_nonneg_int(ihc, count_key, "tissue_ihc_summary")
+    if not isinstance(ihc.get("organ_systems"), dict):
+        raise ValueError("Dashboard payload 'tissue_ihc_summary.organ_systems' must be a JSON object.")
+    if "ranked_organ_systems" in ihc and not isinstance(ihc["ranked_organ_systems"], list):
+        raise ValueError("Dashboard payload 'tissue_ihc_summary.ranked_organ_systems' must be a list.")
+
+    conc = payload["concordance_summary"]
+    score = conc.get("concordance_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not (0.0 <= float(score) <= 1.0):
+        raise ValueError("Dashboard payload 'concordance_summary.concordance_score' must be a finite number in [0.0, 1.0].")
+    if not isinstance(conc.get("concordance_classification"), str):
+        raise ValueError("Dashboard payload 'concordance_summary.concordance_classification' must be a string.")
+    if not isinstance(conc.get("discordant_tissues"), list):
+        raise ValueError("Dashboard payload 'concordance_summary.discordant_tissues' must be a list.")
+    if "tissue_points" in conc and not isinstance(conc["tissue_points"], list):
+        raise ValueError("Dashboard payload 'concordance_summary.tissue_points' must be a list.")
+    if "quadrant_counts" in conc:
+        q_counts = conc["quadrant_counts"]
+        if not isinstance(q_counts, dict):
+            raise ValueError("Dashboard payload 'concordance_summary.quadrant_counts' must be a JSON object.")
+        for qk, qv in q_counts.items():
+            if isinstance(qv, bool) or not isinstance(qv, int) or qv < 0:
+                raise ValueError(f"Dashboard payload 'concordance_summary.quadrant_counts[{qk!r}]' must be a non-negative integer.")
+
+    path_sum = payload["pathology_summary"]
+    if not isinstance(path_sum.get("prognostic_status"), str):
+        raise ValueError("Dashboard payload 'pathology_summary.prognostic_status' must be a string.")
+    if not isinstance(path_sum.get("cancer_types_summary"), str):
+        raise ValueError("Dashboard payload 'pathology_summary.cancer_types_summary' must be a string.")
+    if "cancer_types" in path_sum and not isinstance(path_sum["cancer_types"], list):
+        raise ValueError("Dashboard payload 'pathology_summary.cancer_types' must be a list.")
 
 
 def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) -> str:
@@ -337,12 +402,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         )
 
     cancer_rows_html: List[str] = []
-    for c_item in path_summary.get("cancer_types", DEFAULT_CANCER_TYPES):
+    for c_item in path_summary.get("cancer_types", []):
+        if not isinstance(c_item, dict):
+            continue
         c_name = html.escape(str(c_item.get("cancer", "")), quote=True)
-        frac = float(c_item.get("high_medium_fraction", 0.0))
+        frac_raw = float(c_item.get("high_medium_fraction", 0.0))
+        frac = frac_raw if math.isfinite(frac_raw) else 0.0
         pct_val = max(0, min(100, int(round(frac * 100))))
         prog = str(c_item.get("prognostic", "Non-prognostic"))
-        pval = float(c_item.get("p_value", 0.1))
+        pval_raw = float(c_item.get("p_value", 1.0))
+        pval = pval_raw if math.isfinite(pval_raw) else 1.0
         if prog.lower() == "unfavorable":
             prog_style = "border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;"
             bar_color = "#E11D48"
@@ -365,8 +434,38 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             f'<td class="py-2 px-3 font-mono text-xs">p = {pval:.5f}</td>'
             f'</tr>'
         )
+    if not cancer_rows_html:
+        cancer_rows_html.append(
+            '<tr class="border-b" style="border-color: var(--border-color);">'
+            '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">'
+            'No cancer pathology breakdown reported for this HPA entry.'
+            '</td></tr>'
+        )
+
+    prog_status_str = str(path_summary.get("prognostic_status", "Not available"))
+    if prog_status_str.lower() == "unfavorable":
+        path_badge_style = "border: 1px solid var(--text-rose); color: var(--text-rose);"
+    elif prog_status_str.lower() == "favorable":
+        path_badge_style = "border: 1px solid var(--text-emerald); color: var(--text-emerald);"
+    else:
+        path_badge_style = "border: 1px solid var(--control-border); color: var(--text-secondary);"
+
+    total_tissues = int(ihc_summary["total_tissues_profiled"])
+    high_count = int(ihc_summary["high_expression_count"])
+    med_count = int(ihc_summary["medium_expression_count"])
+    low_count = int(ihc_summary["low_expression_count"])
+    nd_count = int(ihc_summary["not_detected_count"])
+    conc_score = float(conc_summary["concordance_score"])
 
     catalog = _build_reference_catalog(payload)
+    profile_options_html: List[str] = []
+    for sym, entry_payload in catalog.items():
+        opt_val = html.escape(str(sym), quote=True)
+        opt_ens = html.escape(str(entry_payload.get("ensembl_id", "")), quote=True)
+        opt_label = f"{opt_val} / HER2 ({opt_ens})" if sym == "ERBB2" else f"{opt_val} ({opt_ens})"
+        sel_attr = " selected" if sym == raw_gene else ""
+        profile_options_html.append(f'<option value="{opt_val}"{sel_attr}>{opt_label}</option>')
+
     json_island = _safe_json_for_script_tag(payload)
     catalog_island = _safe_json_for_script_tag(catalog)
 
@@ -809,8 +908,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           <label for="profile-selector" class="text-xs font-semibold" style="color: var(--text-secondary);">Dataset:</label>
           <select id="profile-selector" onchange="switchGeneProfile(this.value)"
                   class="control-btn font-mono">
-            <option value="TP53">TP53 (ENSG00000141510)</option>
-            <option value="ERBB2">ERBB2 / HER2 (ENSG00000141736)</option>
+            {"".join(profile_options_html)}
           </select>
 
           <label for="json-upload-input" class="control-btn file-upload-label" title="Load processed pipeline JSON file">
@@ -821,7 +919,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           <button type="button" onclick="exportDashboardJson()" class="control-btn primary">
             Export JSON
           </button>
-          <button type="button" onclick="exportTissueCsv()" class="control-btn font-mono">
+          <button type="button" onclick="exportTissueCsv(false)" class="control-btn font-mono">
             CSV
           </button>
           <button type="button" onclick="window.print()" class="control-btn font-mono">
@@ -849,11 +947,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         </div>
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">3. Anatomical Organ Scoring</div>
-          <div id="prov-anatomical" class="font-mono font-semibold mt-0.5">{ihc_summary["total_tissues_profiled"]} Tissues -&gt; {len(ihc_summary["organ_systems"])} Organ Systems</div>
+          <div id="prov-anatomical" class="font-mono font-semibold mt-0.5">{total_tissues} Tissues -&gt; {len(ihc_summary["organ_systems"])} Organ Systems</div>
         </div>
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">4. Concordance Telemetry</div>
-          <div id="prov-concordance" class="font-mono font-semibold mt-0.5" style="color: var(--text-emerald);">Index: {conc_summary["concordance_score"]:.2f} ({html.escape(str(conc_summary["concordance_classification"]), quote=True)})</div>
+          <div id="prov-concordance" class="font-mono font-semibold mt-0.5" style="color: var(--text-emerald);">Index: {conc_score:.2f} ({html.escape(str(conc_summary["concordance_classification"]), quote=True)})</div>
         </div>
       </div>
     </header>
@@ -885,17 +983,17 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Key Performance Indicators">
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Normal Tissues Profiled (IHC)</div>
-          <div id="kpi-total-tissues" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-teal);">{ihc_summary["total_tissues_profiled"]}</div>
+          <div id="kpi-total-tissues" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-teal);">{total_tissues}</div>
           <div id="kpi-organ-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Across {len(ihc_summary["organ_systems"])} anatomical organ systems</div>
         </div>
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">IHC Staining Intensity Breakdown</div>
           <div class="flex items-baseline gap-2.5 mt-1 font-mono">
-            <span id="kpi-high-count" class="text-lg font-bold" style="color: var(--text-rose);">High: {ihc_summary["high_expression_count"]}</span>
-            <span id="kpi-med-count" class="text-sm font-semibold" style="color: var(--text-indigo);">Med: {ihc_summary["medium_expression_count"]}</span>
-            <span id="kpi-low-count" class="text-sm font-semibold" style="color: var(--text-teal);">Low: {ihc_summary["low_expression_count"]}</span>
+            <span id="kpi-high-count" class="text-lg font-bold" style="color: var(--text-rose);">High: {high_count}</span>
+            <span id="kpi-med-count" class="text-sm font-semibold" style="color: var(--text-indigo);">Med: {med_count}</span>
+            <span id="kpi-low-count" class="text-sm font-semibold" style="color: var(--text-teal);">Low: {low_count}</span>
           </div>
-          <div id="kpi-nd-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Not detected in {ihc_summary["not_detected_count"]} tissues</div>
+          <div id="kpi-nd-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Not detected in {nd_count} tissues</div>
         </div>
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Primary Subcellular Localization</div>
@@ -904,7 +1002,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         </div>
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">RNA vs. Protein Concordance</div>
-          <div id="kpi-conc-score" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-emerald);">{conc_summary["concordance_score"]:.2f}</div>
+          <div id="kpi-conc-score" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-emerald);">{conc_score:.2f}</div>
           <div id="kpi-conc-label" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">{html.escape(str(conc_summary["concordance_classification"]), quote=True)}</div>
         </div>
       </section>
@@ -1165,8 +1263,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
               <h2 class="text-xl" style="margin:0;">Pathology &amp; Human Cancer Proteome Profile (17 Major Cancer Types)</h2>
               <p id="pathology-summary-desc" class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">{html.escape(str(path_summary.get("cancer_types_summary", "")), quote=True)}</p>
             </div>
-            <span id="pathology-status-badge" class="px-3 py-1 rounded font-mono text-xs font-bold" style="border: 1px solid var(--text-rose); color: var(--text-rose);">
-              [{html.escape(str(path_summary.get("prognostic_status", "Unfavorable")).upper(), quote=True)}] Overall Prognostic Status: {html.escape(str(path_summary.get("prognostic_status", "Unfavorable")), quote=True)}
+            <span id="pathology-status-badge" class="px-3 py-1 rounded font-mono text-xs font-bold" style="{path_badge_style}">
+              [{html.escape(prog_status_str.upper(), quote=True)}] Overall Prognostic Status: {html.escape(prog_status_str, quote=True)}
             </span>
           </div>
           <div class="overflow-x-auto">
@@ -1199,7 +1297,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
               <label for="explorer-search" class="sr-only">Filter tissues by name, organ system, Uberon ID, or staining level</label>
               <input id="explorer-search" type="text" aria-label="Search tissue, organ system, Uberon ID, or IHC level" oninput="renderExplorerTable()" placeholder="Search tissue, organ system, or level..."
                      class="control-btn font-mono" style="min-width: 240px;" />
-              <button type="button" onclick="exportTissueCsv()" class="control-btn primary">
+              <button type="button" onclick="exportTissueCsv(true)" class="control-btn primary">
                 Export Filtered CSV
               </button>
             </div>
@@ -1284,14 +1382,19 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
     function sanitizeCsvCell(value) {{
       let str = String(value == null ? '' : value);
-      if (/^[=+\\-@\\t\\r]/.test(str)) {{
+      if (/^\\s*[=+\\-@]|^[\\t\\r\\n]/.test(str)) {{
         str = "'" + str;
       }}
       return '"' + str.replace(/"/g, '""') + '"';
     }}
 
+    function isPlainObject(val) {{
+      return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+    }}
+
     function hasForbiddenKeys(obj, depth) {{
-      if (depth > 8 || !obj || typeof obj !== 'object') return false;
+      if (!obj || typeof obj !== 'object') return false;
+      if (depth > 8) return true;
       if (Array.isArray(obj)) {{
         return obj.some(item => hasForbiddenKeys(item, depth + 1));
       }}
@@ -1304,13 +1407,40 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
 
     function validateDashboardPayload(obj) {{
-      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+      if (!isPlainObject(obj)) return false;
       if (hasForbiddenKeys(obj, 0)) return false;
       if (typeof obj.gene_symbol !== 'string' || !obj.gene_symbol.trim() || obj.gene_symbol.length > 64) return false;
-      if (typeof obj.ensembl_id !== 'string' || !/^ENSG[0-9]+$/.test(obj.ensembl_id.trim())) return false;
-      if (!obj.tissue_ihc_summary || typeof obj.tissue_ihc_summary !== 'object') return false;
-      if (obj.subcellular_summary && typeof obj.subcellular_summary !== 'object') return false;
-      if (obj.concordance_summary && typeof obj.concordance_summary !== 'object') return false;
+      if (typeof obj.ensembl_id !== 'string' || !/^ENSG\\d{{11}}$/.test(obj.ensembl_id.trim())) return false;
+      if (!isPlainObject(obj.tissue_ihc_summary)) return false;
+
+      const ihc = obj.tissue_ihc_summary;
+      if (ihc.organ_systems !== undefined && !isPlainObject(ihc.organ_systems)) return false;
+      if (ihc.ranked_organ_systems !== undefined && !Array.isArray(ihc.ranked_organ_systems)) return false;
+      for (const k of ['total_tissues_profiled', 'high_expression_count', 'medium_expression_count', 'low_expression_count', 'not_detected_count']) {{
+        if (ihc[k] !== undefined && (typeof ihc[k] !== 'number' || !Number.isFinite(ihc[k]) || ihc[k] < 0)) return false;
+      }}
+
+      if (obj.subcellular_summary !== undefined) {{
+        if (!isPlainObject(obj.subcellular_summary)) return false;
+        const sub = obj.subcellular_summary;
+        for (const k of ['main_locations', 'additional_locations', 'locations_all', 'active_organelle_ids', 'annotations']) {{
+          if (sub[k] !== undefined && !Array.isArray(sub[k])) return false;
+        }}
+      }}
+
+      if (obj.concordance_summary !== undefined) {{
+        if (!isPlainObject(obj.concordance_summary)) return false;
+        const conc = obj.concordance_summary;
+        if (conc.concordance_score !== undefined && (typeof conc.concordance_score !== 'number' || !Number.isFinite(conc.concordance_score))) return false;
+        if (conc.quadrant_counts !== undefined && !isPlainObject(conc.quadrant_counts)) return false;
+        if (conc.tissue_points !== undefined && !Array.isArray(conc.tissue_points)) return false;
+        if (conc.discordant_tissues !== undefined && !Array.isArray(conc.discordant_tissues)) return false;
+      }}
+
+      if (obj.pathology_summary !== undefined) {{
+        if (!isPlainObject(obj.pathology_summary)) return false;
+        if (obj.pathology_summary.cancer_types !== undefined && !Array.isArray(obj.pathology_summary.cancer_types)) return false;
+      }}
       return true;
     }}
 
@@ -1638,7 +1768,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (document.getElementById('conc-q-repression')) document.getElementById('conc-q-repression').textContent = (qCounts['Potential Translational Repression'] || 0) + ' tissues';
 
       const mainIds = new Set(
-        (sub.annotations || []).filter(a => a.localization_type === 'Main').map(a => a.svg_element_id)
+        (sub.annotations || []).filter(a => a && a.localization_type === 'Main').map(a => a.svg_element_id)
       );
       const activeIds = new Set(sub.active_organelle_ids || []);
       const strokeOnlyIds = new Set(['cell-organelle-actin', 'cell-organelle-microtubules']);
@@ -1646,22 +1776,32 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const isAct = activeIds.has(el.id);
         const isMain = mainIds.has(el.id);
         const isStrokeOnly = strokeOnlyIds.has(el.id);
+        const locType = isAct ? (isMain ? 'Main' : 'Additional') : 'Not Detected';
+        const orgName = el.getAttribute('data-name') || el.id;
+        const orgGo = el.getAttribute('data-go') || 'GO:0005575';
         el.classList.toggle('organelle-active-main', isMain);
         el.classList.toggle('organelle-active-additional', isAct && !isMain);
         el.classList.toggle('organelle-inactive', !isAct);
+        el.setAttribute('aria-label', orgName + ' (' + orgGo + ') [' + locType.toUpperCase() + ']');
         if (isAct) {{
           const c = isMain ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo;
           el.setAttribute('fill', isStrokeOnly ? 'none' : (isMain ? 'url(#subcell-main-grad)' : 'url(#subcell-add-grad)'));
           el.setAttribute('fill-opacity', isMain ? '0.82' : '0.62');
           el.setAttribute('stroke', c);
           el.setAttribute('stroke-width', isMain ? '2.4' : '2.1');
+          if (isMain) {{
+            el.removeAttribute('stroke-dasharray');
+          }} else {{
+            el.setAttribute('stroke-dasharray', '6,3.5');
+          }}
           el.setAttribute('filter', 'url(#subcell-active-glow)');
-          el.setAttribute('data-type', isMain ? 'Main' : 'Additional');
+          el.setAttribute('data-type', locType);
         }} else {{
           el.setAttribute('fill', isStrokeOnly ? 'none' : 'url(#subcell-inactive-grad)');
           el.setAttribute('fill-opacity', '0.52');
           el.setAttribute('stroke', 'var(--organelle-inactive-stroke)');
           el.setAttribute('stroke-width', '1.35');
+          el.removeAttribute('stroke-dasharray');
           el.removeAttribute('filter');
           el.setAttribute('data-type', 'Not Detected');
         }}
@@ -1695,6 +1835,47 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }}
       }});
 
+      const selector = document.getElementById('profile-selector');
+      if (selector) {{
+        const geneKey = String(data.gene_symbol || '').trim();
+        let hasOpt = false;
+        if (selector.options) {{
+          for (let i = 0; i < selector.options.length; i++) {{
+            if (selector.options[i].value === geneKey) {{
+              hasOpt = true;
+              break;
+            }}
+          }}
+        }}
+        if (!hasOpt && geneKey && typeof document.createElement === 'function') {{
+          const opt = document.createElement('option');
+          opt.value = geneKey;
+          opt.textContent = geneKey + ' (' + String(data.ensembl_id || '') + ')';
+          if (typeof selector.appendChild === 'function') selector.appendChild(opt);
+        }}
+        selector.value = geneKey;
+      }}
+
+      const physCat = document.getElementById('phys-insp-category');
+      if (physCat) physCat.textContent = 'Selected 3D Entity';
+      const physTitle = document.getElementById('phys-insp-title');
+      if (physTitle) physTitle.textContent = mainLocs;
+      const physSub = document.getElementById('phys-insp-subtitle');
+      if (physSub) physSub.textContent = 'Gene: ' + String(data.gene_symbol || '') + ' (' + String(data.ensembl_id || '') + ')';
+      const physDet = document.getElementById('phys-insp-details');
+      if (physDet) physDet.textContent = 'Select or hover any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.';
+
+      const inspType = document.getElementById('insp-type');
+      if (inspType) inspType.textContent = 'Active Compartment Summary';
+      const inspName = document.getElementById('insp-name');
+      if (inspName) inspName.textContent = mainLocs;
+      const inspGo = document.getElementById('insp-go');
+      if (inspGo) inspGo.textContent = 'Primary GO Mapped Compartments';
+      const inspDesc = document.getElementById('insp-desc');
+      if (inspDesc) inspDesc.textContent = 'Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.';
+
+      renderGoAnnotationsTable();
+      renderPathologySection();
       filterAnatomicalCards(currentAnatomicalFilter);
       renderConcordanceTable();
       renderExplorerTable();
@@ -3249,6 +3430,94 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       container.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' + cards.join('') + '</div>';
     }}
 
+    function renderGoAnnotationsTable() {{
+      const tbody = document.getElementById('go-annotation-tbody');
+      if (!tbody) return;
+      const annotations = (dashboardData.subcellular_summary && Array.isArray(dashboardData.subcellular_summary.annotations))
+        ? dashboardData.subcellular_summary.annotations
+        : [];
+      if (!annotations.length) {{
+        tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
+          '<td colspan="5" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No subcellular GO annotations reported.</td></tr>';
+        return;
+      }}
+      tbody.innerHTML = annotations.map(ann => {{
+        const isMain = ann && ann.localization_type === 'Main';
+        const badgeStyle = isMain
+          ? 'border: 1px solid var(--text-teal); color: var(--text-teal);'
+          : 'border: 1px solid var(--text-indigo); color: var(--text-indigo);';
+        const locTier = escapeHtml(String((ann && ann.localization_type) || ''));
+        const svgTarget = escapeHtml(String((ann && ann.svg_element_id) || ''));
+        return `<tr class="border-b cursor-pointer organelle-table-row" style="border-color: var(--border-color);" ` +
+          `data-organelle-id="${{svgTarget}}" tabindex="0" role="button">` +
+          `<td class="py-2.5 px-3 font-semibold">${{escapeHtml((ann && ann.name) || '')}}</td>` +
+          `<td class="py-2.5 px-3 font-mono text-xs">${{escapeHtml((ann && ann.go_id) || '')}}</td>` +
+          `<td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs font-semibold" style="${{badgeStyle}}">[${{locTier.toUpperCase()}}]</span></td>` +
+          `<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">${{escapeHtml((ann && ann.category) || '')}}</td>` +
+          `<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">${{escapeHtml((ann && ann.description) || '')}}</td>` +
+          `</tr>`;
+      }}).join('');
+    }}
+
+    function renderPathologySection() {{
+      const pathSum = (dashboardData && dashboardData.pathology_summary) || {{}};
+      const statusStr = String(pathSum.prognostic_status || 'Not available');
+      const descEl = document.getElementById('pathology-summary-desc');
+      if (descEl) {{
+        descEl.textContent = String(pathSum.cancer_types_summary || 'No cancer pathology prognostic profile available for this HPA entry.');
+      }}
+      const badgeEl = document.getElementById('pathology-status-badge');
+      if (badgeEl) {{
+        badgeEl.textContent = '[' + statusStr.toUpperCase() + '] Overall Prognostic Status: ' + statusStr;
+        const lower = statusStr.toLowerCase();
+        if (lower === 'unfavorable') {{
+          badgeEl.style.border = '1px solid var(--text-rose)';
+          badgeEl.style.color = 'var(--text-rose)';
+        }} else if (lower === 'favorable') {{
+          badgeEl.style.border = '1px solid var(--text-emerald)';
+          badgeEl.style.color = 'var(--text-emerald)';
+        }} else {{
+          badgeEl.style.border = '1px solid var(--control-border)';
+          badgeEl.style.color = 'var(--text-secondary)';
+        }}
+      }}
+      const tbody = document.getElementById('pathology-table-body');
+      if (!tbody) return;
+      const items = Array.isArray(pathSum.cancer_types) ? pathSum.cancer_types : [];
+      if (!items.length) {{
+        tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
+          '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No cancer pathology breakdown reported for this HPA entry.</td></tr>';
+        return;
+      }}
+      tbody.innerHTML = items.map(cItem => {{
+        const cName = escapeHtml(String((cItem && cItem.cancer) || ''));
+        const rawFrac = Number((cItem && cItem.high_medium_fraction) || 0);
+        const frac = Number.isFinite(rawFrac) ? rawFrac : 0;
+        const pctVal = Math.max(0, Math.min(100, Math.round(frac * 100)));
+        const prog = String((cItem && cItem.prognostic) || 'Non-prognostic');
+        const rawPval = Number((cItem && cItem.p_value) ?? 1.0);
+        const pval = Number.isFinite(rawPval) ? rawPval : 1.0;
+        let progStyle = 'border: 1px solid var(--control-border); color: var(--text-secondary);';
+        let barColor = '#0D9488';
+        if (prog.toLowerCase() === 'unfavorable') {{
+          progStyle = 'border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;';
+          barColor = '#E11D48';
+        }} else if (prog.toLowerCase() === 'favorable') {{
+          progStyle = 'border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;';
+          barColor = '#059669';
+        }}
+        return `<tr class="border-b" style="border-color: var(--border-color);">` +
+          `<td class="py-2 px-3 font-semibold text-sm">${{cName}}</td>` +
+          `<td class="py-2 px-3 w-48"><div class="flex items-center gap-2">` +
+          `<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">` +
+          `<div class="h-full" style="width:${{pctVal}}%; background-color: ${{barColor}};"></div></div>` +
+          `<span class="text-xs font-mono w-10 text-right">${{pctVal}}%</span></div></td>` +
+          `<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="${{progStyle}}">[${{escapeHtml(prog.toUpperCase())}}]</span></td>` +
+          `<td class="py-2 px-3 font-mono text-xs">p = ${{pval.toFixed(5)}}</td>` +
+          `</tr>`;
+      }}).join('');
+    }}
+
     function renderConcordanceTable() {{
       const tbody = document.getElementById('concordance-table-body');
       if (!tbody) return;
@@ -3297,17 +3566,22 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       return rows;
     }}
 
-    function renderExplorerTable() {{
-      const tbody = document.getElementById('explorer-table-body');
-      if (!tbody) return;
-      const q = (document.getElementById('explorer-search')?.value || '').toLowerCase().trim();
-      const rows = getFlatTissueRows().filter(r =>
+    function getFilteredTissueRows() {{
+      const searchEl = document.getElementById('explorer-search');
+      const q = (searchEl && typeof searchEl.value === 'string' ? searchEl.value : '').toLowerCase().trim();
+      return getFlatTissueRows().filter(r =>
         !q ||
         r.organ_system.toLowerCase().includes(q) ||
         r.tissue.toLowerCase().includes(q) ||
         r.level.toLowerCase().includes(q) ||
         r.uberon_id.toLowerCase().includes(q)
       );
+    }}
+
+    function renderExplorerTable() {{
+      const tbody = document.getElementById('explorer-table-body');
+      if (!tbody) return;
+      const rows = getFilteredTissueRows();
       tbody.innerHTML = rows.map(r => {{
         const lvlColor = r.score === 3
           ? 'var(--text-rose)'
@@ -3336,8 +3610,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       URL.revokeObjectURL(url);
     }}
 
-    function exportTissueCsv() {{
-      const rows = getFlatTissueRows();
+    function exportTissueCsv(filteredOnly) {{
+      const useFilter = (filteredOnly !== false);
+      const rows = useFilter ? getFilteredTissueRows() : getFlatTissueRows();
       const header = ['organ_system,tissue,uberon_id,cell_type,ihc_level,ihc_score,rna_ntpm'];
       const lines = rows.map(r =>
         [
@@ -3403,14 +3678,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
-        entry_data = json.loads(Path(args.atlas_entry).read_text(encoding="utf-8"))
-        subcell_data = json.loads(Path(args.subcellular_json).read_text(encoding="utf-8"))
-        tissue_data = json.loads(Path(args.tissue_json).read_text(encoding="utf-8"))
-        conc_data = (
-            json.loads(Path(args.concordance_json).read_text(encoding="utf-8"))
-            if args.concordance_json and Path(args.concordance_json).exists()
-            else None
-        )
+        entry_data = json.loads(Path(args.atlas_entry).read_text(encoding="utf-8-sig"))
+        subcell_data = json.loads(Path(args.subcellular_json).read_text(encoding="utf-8-sig"))
+        tissue_data = json.loads(Path(args.tissue_json).read_text(encoding="utf-8-sig"))
+        conc_data: Optional[Dict[str, Any]] = None
+        if args.concordance_json:
+            conc_path = Path(args.concordance_json)
+            if not conc_path.exists():
+                raise FileNotFoundError(f"Concordance JSON file not found: {conc_path}")
+            conc_data = json.loads(conc_path.read_text(encoding="utf-8-sig"))
 
         payload = build_dashboard_payload(
             gene_symbol=args.gene_symbol,

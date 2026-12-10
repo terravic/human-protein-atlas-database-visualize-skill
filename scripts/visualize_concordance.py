@@ -20,6 +20,7 @@ import argparse
 import html
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import sys
@@ -39,24 +40,46 @@ LEVEL_SCORES = {
 }
 
 
+def _coerce_nonneg_int(val: Any, field_name: str) -> int:
+    if val is None:
+        return 0
+    if isinstance(val, bool):
+        raise ValueError(f"Expected non-negative integer for '{field_name}', got bool.")
+    if isinstance(val, int):
+        if val < 0:
+            raise ValueError(f"Expected non-negative integer for '{field_name}', got {val}.")
+        return val
+    if isinstance(val, str) and val.strip().isdigit():
+        return int(val.strip())
+    raise ValueError(f"Expected non-negative integer for '{field_name}', got {val!r}.")
+
+
 def parse_rna_ntpm_map(atlas_entry: Dict[str, Any]) -> Dict[str, float]:
     """Extract per-tissue consensus nTPM values from atlas entry JSON."""
+    if not isinstance(atlas_entry, dict):
+        raise ValueError("Atlas entry must be a JSON object.")
     raw_rna = atlas_entry.get("RNA tissue specific nTPM")
     ntpm_map: Dict[str, float] = {}
     if isinstance(raw_rna, dict):
         for k, v in raw_rna.items():
+            if isinstance(v, bool):
+                continue
             try:
-                ntpm_map[str(k).strip().lower()] = float(v)
+                num = float(v)
             except (TypeError, ValueError):
                 continue
+            if math.isfinite(num) and num >= 0.0:
+                ntpm_map[str(k).strip().lower()] = num
     elif isinstance(raw_rna, str) and raw_rna.strip():
         for pair in re.split(r"[;,]", raw_rna):
             if ":" in pair:
                 t_name, val_str = pair.split(":", 1)
                 try:
-                    ntpm_map[t_name.strip().lower()] = float(val_str.strip())
+                    num = float(val_str.strip())
                 except ValueError:
                     continue
+                if math.isfinite(num) and num >= 0.0:
+                    ntpm_map[t_name.strip().lower()] = num
     return ntpm_map
 
 
@@ -65,10 +88,18 @@ def evaluate_concordance(
     tissue_ihc: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Classify tissues into a 2x2 RNA-vs-Protein concordance matrix."""
+    if not isinstance(atlas_entry, dict):
+        raise ValueError("Atlas entry must be a JSON object.")
+    if not isinstance(tissue_ihc, dict):
+        raise ValueError("Tissue IHC input must be a JSON object.")
     ntpm_map = parse_rna_ntpm_map(atlas_entry)
     tissues = tissue_ihc.get("tissues", [])
+    if not isinstance(tissues, list):
+        raise ValueError("Tissue IHC 'tissues' field must be a list.")
+    rna_agreement = atlas_entry.get("RNA_protein_agreement")
+    rel_from_entry = rna_agreement.get("reliability") if isinstance(rna_agreement, dict) else None
     reliability = (
-        atlas_entry.get("RNA_protein_agreement", {}).get("reliability")
+        rel_from_entry
         or tissue_ihc.get("verification")
         or "Approved"
     )
@@ -83,14 +114,17 @@ def evaluate_concordance(
     discordant_tissues: List[Dict[str, Any]] = []
 
     for item in tissues:
+        if not isinstance(item, dict):
+            continue
         t_name = str(item.get("tissue", "")).strip()
         if not t_name:
             continue
         t_lower = t_name.lower()
+        if t_lower not in ntpm_map:
+            continue  # Exclude tissues lacking measured RNA nTPM from concordance scoring
         level = str(item.get("level", "Not detected")).strip()
         score = LEVEL_SCORES.get(level.lower(), 0)
-        default_ntpm = 22.0 if score >= 2 else (9.5 if score == 1 else 0.5)
-        ntpm = round(float(ntpm_map.get(t_lower, default_ntpm)), 2)
+        ntpm = round(float(ntpm_map[t_lower]), 2)
 
         if score >= 2 and ntpm >= 10.0:
             quadrant = "Concordant High"
@@ -121,7 +155,7 @@ def evaluate_concordance(
     total = len(tissue_points)
     if total == 0:
         concordance_score = 0.0
-        classification = "Insufficient IHC Data"
+        classification = "Insufficient RNA/IHC Data"
     else:
         concordant_count = len(quadrants["Concordant High"]) + len(quadrants["Concordant Low/Absent"])
         concordance_score = round(concordant_count / total, 2)
@@ -148,8 +182,23 @@ def evaluate_concordance(
 
 def render_concordance_html(concordance: Dict[str, Any]) -> str:
     """Render a flat single-level bento 2x2 RNA-vs-Protein Concordance Quadrant summary block."""
-    q_counts = concordance.get("quadrant_counts", {})
-    score = concordance.get("concordance_score", 0.0)
+    q_counts = concordance.get("quadrant_counts")
+    if q_counts is None:
+        q_counts = {}
+    if not isinstance(q_counts, dict):
+        raise ValueError("concordance 'quadrant_counts' must be a JSON object.")
+    raw_score = concordance.get("concordance_score", 0.0)
+    if isinstance(raw_score, bool):
+        raise ValueError("concordance_score must be a finite number.")
+    score = float(raw_score)
+    if not math.isfinite(score):
+        raise ValueError("concordance_score must be a finite number.")
+
+    c_high = _coerce_nonneg_int(q_counts.get("Concordant High", 0), "Concordant High")
+    c_stab = _coerce_nonneg_int(q_counts.get("High Protein Stability / Secretion", 0), "High Protein Stability / Secretion")
+    c_low = _coerce_nonneg_int(q_counts.get("Concordant Low/Absent", 0), "Concordant Low/Absent")
+    c_repr = _coerce_nonneg_int(q_counts.get("Potential Translational Repression", 0), "Potential Translational Repression")
+
     cls_label = html.escape(str(concordance.get("concordance_classification", "")), quote=True)
     rel = html.escape(str(concordance.get("reliability", "Approved")), quote=True)
 
@@ -166,19 +215,19 @@ def render_concordance_html(concordance: Dict[str, Any]) -> str:
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
     <div class="pt-1">
       <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-emerald, #047857);">[CONCORDANT HIGH] RNA &gt;= 10 nTPM &amp; IHC</div>
-      <div id="conc-q-high" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Concordant High", 0)} tissues</div>
+      <div id="conc-q-high" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{c_high} tissues</div>
     </div>
     <div class="pt-1">
       <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-amber, #B45309);">[STABILITY] High Protein (RNA &lt; 10 nTPM)</div>
-      <div id="conc-q-stability" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("High Protein Stability / Secretion", 0)} tissues</div>
+      <div id="conc-q-stability" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{c_stab} tissues</div>
     </div>
     <div class="pt-1">
       <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-teal, #0F766E);">[CONCORDANT LOW] Low / Absent</div>
-      <div id="conc-q-low" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Concordant Low/Absent", 0)} tissues</div>
+      <div id="conc-q-low" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{c_low} tissues</div>
     </div>
     <div class="pt-1">
       <div class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-rose, #BE123C);">[REPRESSION] Potential Translational Repression</div>
-      <div id="conc-q-repression" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{q_counts.get("Potential Translational Repression", 0)} tissues</div>
+      <div id="conc-q-repression" class="text-2xl font-mono font-semibold mt-1" style="color: var(--text-primary);">{c_repr} tissues</div>
     </div>
   </div>
 </div>"""
@@ -207,15 +256,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not ihc_path.exists():
             raise FileNotFoundError(f"Tissue IHC JSON not found: {ihc_path}")
 
-        atlas_entry = json.loads(entry_path.read_text(encoding="utf-8"))
-        tissue_ihc = json.loads(ihc_path.read_text(encoding="utf-8"))
+        atlas_entry = json.loads(entry_path.read_text(encoding="utf-8-sig"))
+        tissue_ihc = json.loads(ihc_path.read_text(encoding="utf-8-sig"))
 
         concordance = evaluate_concordance(atlas_entry, tissue_ihc)
         html_out = render_concordance_html(concordance)
 
         out_json = Path(args.output_json)
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(concordance, indent=2) + "\n", encoding="utf-8")
+        out_json.write_text(json.dumps(concordance, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         out_html = Path(args.output_html)
         out_html.parent.mkdir(parents=True, exist_ok=True)

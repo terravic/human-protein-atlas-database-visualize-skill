@@ -46,6 +46,7 @@ def run_pipeline(
     tissues: Optional[List[str]] = None,
     output_dir: str = "./output",
     mock: bool = False,
+    update_root_dashboard: bool = False,
 ) -> Path:
     """Execute the complete HPA query, enrichment, concordance, and dashboard pipeline."""
     # Step 1: Verify mandatory workspace license guard
@@ -57,20 +58,28 @@ def run_pipeline(
         rel_license_path = Path(license_path.name)
     logger.info("Verified HPA license guard at %s", rel_license_path)
 
-    if not gene and not ensembl_id:
+    if not gene and ensembl_id is None:
         raise ValueError("Either --gene (-g) or --ensembl_id (-e) must be specified.")
+
+    explicit_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id)) if ensembl_id is not None else None
 
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Step 2: Resolve gene symbol to Ensembl ID
+    # Step 2: Resolve gene symbol to Ensembl ID and reconcile explicit --ensembl_id
     if gene:
         resolved = hpa_cli.resolve_ensembl_id(gene, mock=mock)
         target_ensembl = resolved["ensembl_id"]
+        if explicit_ensembl is not None and target_ensembl != explicit_ensembl:
+            raise ValueError(
+                f"Conflicting inputs: --gene '{gene}' resolved to '{target_ensembl}', "
+                f"which does not match --ensembl_id '{explicit_ensembl}'."
+            )
         target_gene = resolved.get("gene_symbol", gene.upper())
         (out_dir / "resolved_id.json").write_text(json.dumps(resolved, indent=2) + "\n", encoding="utf-8")
     else:
-        target_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id))
+        assert explicit_ensembl is not None
+        target_ensembl = explicit_ensembl
         target_gene = target_ensembl
 
     # Step 3: Fetch full atlas entry
@@ -126,17 +135,18 @@ def run_pipeline(
     dashboard_path = out_dir / "dashboard.html"
     dashboard_path.write_text(dashboard_html, encoding="utf-8")
 
-    # Also update the workspace root and nested skill dashboard.html for direct local viewing
-    try:
-        ws_root = hpa_cli.resolve_workspace_root()
-        for candidate in [
-            ws_root / "dashboard.html",
-            ws_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
-        ]:
-            if candidate.parent.exists() and candidate.resolve() != dashboard_path.resolve():
-                candidate.write_text(dashboard_html, encoding="utf-8")
-    except OSError:
-        pass
+    # Optionally update workspace root and nested skill dashboard.html when explicitly requested
+    if update_root_dashboard:
+        try:
+            ws_root = hpa_cli.resolve_workspace_root()
+            for candidate in [
+                ws_root / "dashboard.html",
+                ws_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
+            ]:
+                if candidate.parent.exists() and candidate.resolve() != dashboard_path.resolve():
+                    candidate.write_text(dashboard_html, encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Could not update workspace root dashboard.html: %s", exc)
 
     # Step 10: Print terminal summary with citations and scientific disclaimer
     top_systems = [
@@ -184,6 +194,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-t", "--tissues", type=str, default=None, help="Comma-separated tissue filter list.")
     parser.add_argument("-o", "--output_dir", type=str, required=True, help="Output directory for JSON and dashboard.html.")
     parser.add_argument("--mock", action="store_true", help="Run deterministic offline pipeline using sample_data/ fixtures.")
+    parser.add_argument(
+        "--update-root-dashboard",
+        action="store_true",
+        help="Also copy the compiled dashboard.html to the workspace root and nested skill directory.",
+    )
     return parser
 
 
@@ -191,13 +206,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
-        tissue_list = [t.strip() for t in args.tissues.split(",") if t.strip()] if args.tissues else None
+        tissue_list = hpa_cli._parse_tissues_arg(args.tissues)
         run_pipeline(
             gene=args.gene,
             ensembl_id=args.ensembl_id,
             tissues=tissue_list,
             output_dir=args.output_dir,
             mock=args.mock,
+            update_root_dashboard=args.update_root_dashboard,
         )
         return 0
     except Exception as exc:

@@ -42,31 +42,42 @@ def load_subcellular_ontology() -> Dict[str, Dict[str, str]]:
     return json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8"))
 
 
+def _normalize_locations(val: Any) -> List[str]:
+    """Normalize subcellular location list or semicolon/comma-delimited string."""
+    if isinstance(val, list):
+        return [str(s).strip() for s in val if str(s).strip()]
+    if isinstance(val, str) and val.strip():
+        return [s.strip() for s in re.split(r"[;,]", val) if s.strip()]
+    return []
+
+
 def enrich_subcellular_data(
     raw_data: Dict[str, Any],
     ontology: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Match detected main and additional subcellular locations against GO and SVG ontology."""
-    ont = ontology or load_subcellular_ontology()
+    if not isinstance(raw_data, dict):
+        raise ValueError("Subcellular input must be a JSON object.")
+    ont = load_subcellular_ontology() if ontology is None else ontology
     ont_case_map = {k.lower(): (k, v) for k, v in ont.items()}
 
-    main_locs = raw_data.get("main_locations") or raw_data.get("Subcellular main location") or []
-    add_locs = raw_data.get("additional_locations") or raw_data.get("Subcellular additional location") or []
-    all_locs = raw_data.get("locations_all") or raw_data.get("Subcellular location") or []
+    main_locs = _normalize_locations(raw_data.get("main_locations") or raw_data.get("Subcellular main location") or [])
+    add_locs = _normalize_locations(raw_data.get("additional_locations") or raw_data.get("Subcellular additional location") or [])
+    raw_all_locs = _normalize_locations(raw_data.get("locations_all") or raw_data.get("Subcellular location") or [])
+    if not raw_all_locs:
+        raw_all_locs = main_locs + add_locs
 
-    if isinstance(main_locs, str):
-        main_locs = [s.strip() for s in main_locs.split(",") if s.strip()]
-    if isinstance(add_locs, str):
-        add_locs = [s.strip() for s in add_locs.split(",") if s.strip()]
-    if isinstance(all_locs, str):
-        all_locs = [s.strip() for s in all_locs.split(",") if s.strip()]
-
-    if not all_locs:
-        all_locs = list(dict.fromkeys(list(main_locs) + list(add_locs)))
+    seen_keys: set[str] = set()
+    all_locs: List[str] = []
+    for loc in raw_all_locs:
+        loc_key = loc.lower()
+        if loc_key not in seen_keys:
+            seen_keys.add(loc_key)
+            all_locs.append(loc)
 
     annotations: List[Dict[str, Any]] = []
     active_ids: List[str] = []
-    main_set = {m.lower() for m in main_locs}
+    main_set = {m.strip().lower() for m in main_locs}
 
     for loc in all_locs:
         loc_key = loc.strip().lower()
@@ -101,10 +112,14 @@ def enrich_subcellular_data(
                 "description": "Subcellular compartment annotated by the Human Protein Atlas.",
             })
 
+    rna_agreement = raw_data.get("RNA_protein_agreement")
+    rel_from_agreement = rna_agreement.get("reliability") if isinstance(rna_agreement, dict) else None
+    reliability = raw_data.get("reliability") or rel_from_agreement or "Approved"
+
     return {
         "ensembl_id": raw_data.get("ensembl_id") or raw_data.get("Ensembl", ""),
         "gene_symbol": raw_data.get("gene_symbol") or raw_data.get("Gene", ""),
-        "reliability": raw_data.get("reliability") or raw_data.get("RNA_protein_agreement", {}).get("reliability", "Approved"),
+        "reliability": reliability,
         "main_locations": list(main_locs),
         "additional_locations": list(add_locs),
         "locations_all": list(all_locs),
@@ -118,10 +133,20 @@ def render_subcellular_svg(
     ontology: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     """Render a detailed, anatomical interactive SVG schematic of a human eukaryotic cell."""
-    ont = ontology or load_subcellular_ontology()
+    ont = load_subcellular_ontology() if ontology is None else ontology
     active_by_svg_id: Dict[str, Dict[str, Any]] = {}
     for ann in enriched.get("annotations", []):
-        active_by_svg_id[ann["svg_element_id"]] = ann
+        if not isinstance(ann, dict):
+            continue
+        svg_id = ann.get("svg_element_id")
+        if not svg_id:
+            continue
+        existing = active_by_svg_id.get(svg_id)
+        if existing is None or (
+            existing.get("localization_type") != "Main"
+            and ann.get("localization_type") == "Main"
+        ):
+            active_by_svg_id[svg_id] = ann
 
     def style_attrs(svg_id: str, default_name: str, is_stroke_only: bool = False) -> str:
         meta = next((v for k, v in ont.items() if v.get("svg_element_id") == svg_id), None)
@@ -518,14 +543,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not in_path.exists():
             raise FileNotFoundError(f"Input JSON file not found: {in_path}")
 
-        raw_data = json.loads(in_path.read_text(encoding="utf-8"))
+        raw_data = json.loads(in_path.read_text(encoding="utf-8-sig"))
         ontology = load_subcellular_ontology()
         enriched = enrich_subcellular_data(raw_data, ontology=ontology)
         svg_html = render_subcellular_svg(enriched, ontology=ontology)
 
         out_json_path = Path(args.output_json)
         out_json_path.parent.mkdir(parents=True, exist_ok=True)
-        out_json_path.write_text(json.dumps(enriched, indent=2) + "\n", encoding="utf-8")
+        out_json_path.write_text(json.dumps(enriched, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         out_html_path = Path(args.output_html)
         out_html_path.parent.mkdir(parents=True, exist_ok=True)

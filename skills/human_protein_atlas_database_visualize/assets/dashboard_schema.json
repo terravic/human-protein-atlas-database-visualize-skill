@@ -16,7 +16,7 @@
   ],
   "properties": {
     "gene_symbol": {"type": "string", "minLength": 1, "maxLength": 64},
-    "ensembl_id": {"type": "string", "pattern": "^ENSG[0-9]+$"},
+    "ensembl_id": {"type": "string", "pattern": "^ENSG[0-9]{11}$"},
     "uniprot_id": {"type": "string"},
     "gene_description": {"type": "string"},
     "gene_synonyms": {"type": "array", "items": {"type": "string"}},

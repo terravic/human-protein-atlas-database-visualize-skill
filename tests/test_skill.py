@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 NESTED_SKILL_DIR = PROJECT_ROOT / "skills" / "human_protein_atlas_database_visualize"
@@ -187,12 +189,208 @@ class TestAnalyticalAndClientUnits(unittest.TestCase):
         self.assertEqual(conc["concordance_classification"], "High Concordance")
         self.assertEqual(conc["total_evaluated_tissues"], 44)
 
+    def test_argparse_flags_before_and_after_subcommand(self) -> None:
+        """Flags --mock and --output before a subcommand must not be overwritten by subparser defaults."""
+        parser = hpa_cli.build_parser()
+        args_before = parser.parse_args(["--mock", "-o", "out.json", "resolve-ensembl-id", "TP53"])
+        self.assertTrue(args_before.mock)
+        self.assertEqual(args_before.output, "out.json")
+
+        args_after = parser.parse_args(["resolve-ensembl-id", "TP53", "--mock", "--output", "out2.json"])
+        self.assertTrue(args_after.mock)
+        self.assertEqual(args_after.output, "out2.json")
+
+    def test_mock_gene_mapping_and_pipeline_reconciliation_fail_closed(self) -> None:
+        """Mock mode must fail closed on unsupported genes; run_pipeline must validate and reconcile --ensembl_id."""
+        with self.assertRaises(ValueError):
+            hpa_cli.resolve_ensembl_id("BRCA1", mock=True)
+        with self.assertRaises(ValueError):
+            hpa_cli.get_atlas_entry("ENSG00000012048", mock=True)
+        with self.assertRaises(ValueError):
+            hpa_cli.get_tissue_expression("ENSG00000012048", mock=True)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(ValueError):
+                rp.run_pipeline(gene="TP53", ensembl_id="TOTALLY_INVALID", output_dir=tmpdir, mock=True)
+            with self.assertRaises(ValueError):
+                rp.run_pipeline(gene="TP53", ensembl_id="ENSG00000141736", output_dir=tmpdir, mock=True)
+
+    def test_concordance_no_fabrication_and_live_payload_no_tp53_fallback(self) -> None:
+        """Missing RNA must not fabricate 1.00 concordance; live entries must not receive TP53 fallbacks."""
+        ihc = hpa_cli.get_tissue_expression("ENSG00000141510", mock=True)
+        empty_rna_entry = {
+            "Gene": "BRCA1",
+            "Ensembl": "ENSG00000012048",
+            "RNA tissue specific nTPM": {"liver": "NaN", "colon": float("inf")},
+            "RNA_protein_agreement": None,
+        }
+        conc = vc.evaluate_concordance(empty_rna_entry, ihc)
+        self.assertEqual(conc["total_evaluated_tissues"], 0)
+        self.assertEqual(conc["concordance_score"], 0.0)
+        self.assertIn("Insufficient", conc["concordance_classification"])
+
+        sub_raw = {"ensembl_id": "ENSG00000012048", "gene_symbol": "BRCA1", "main_locations": ["Nucleoplasm"]}
+        payload = gd.build_dashboard_payload("BRCA1", empty_rna_entry, sub_raw, ihc, concordance_data=conc)
+        self.assertEqual(payload["ensembl_id"], "ENSG00000012048")
+        self.assertEqual(payload["uniprot_id"], "N/A")
+        self.assertEqual(payload["pathology_summary"]["cancer_types"], [])
+        self.assertEqual(payload["pathology_summary"]["prognostic_status"], "Not available")
+
+    def test_xml_tissue_parsing_and_live_json_record_selection(self) -> None:
+        """XML parser must restrict to IHC tissue blocks; live JSON must match exact Ensembl ID without hardcoding Approved."""
+        xml_sample = (
+            '<?xml version="1.0"?>'
+            "<proteinAtlas><entry>"
+            "<name>BRCA1</name>"
+            '<tissueExpression technology="IHC" assayType="tissue">'
+            "<verification>Supported</verification>"
+            '<data><tissue>liver</tissue><tissueCell><cellType>hepatocytes</cellType></tissueCell>'
+            '<level type="expression">Low</level></data>'
+            "</tissueExpression>"
+            '<tissueExpression technology="RNA" assayType="pathology">'
+            "<verification>Uncertain</verification>"
+            '<data><tissue>liver</tissue><level type="expression">High</level></data>'
+            "</tissueExpression>"
+            "</entry></proteinAtlas>"
+        )
+        parsed = hpa_cli._parse_xml_tissue_expression(xml_sample, "ENSG00000012048")
+        self.assertEqual(parsed["gene_symbol"], "BRCA1")
+        self.assertEqual(parsed["verification"], "Supported")
+        self.assertEqual(len(parsed["tissues"]), 1)
+        self.assertEqual(parsed["tissues"][0]["level"], "Low")
+
+        fake_client = mock.MagicMock()
+        fake_client.get_text.return_value = json.dumps([
+            "not-a-dict",
+            {"Gene": "OTHER", "Ensembl": "ENSG00000999999", "Subcellular main location": "Cytosol"},
+            {"Gene": "BRCA1", "Ensembl": "ENSG00000012048", "Subcellular main location": "Nucleoplasm;Nucleoli"},
+        ])
+        sub = hpa_cli.get_subcellular_location("ENSG00000012048", mock=False, client=fake_client)
+        self.assertEqual(sub["gene_symbol"], "BRCA1")
+        self.assertEqual(sub["reliability"], "Uncertain")
+        self.assertEqual(sub["main_locations"], ["Nucleoplasm", "Nucleoli"])
+
+        entry = hpa_cli.get_atlas_entry("ENSG00000012048", mock=False, client=fake_client)
+        self.assertEqual(entry["Gene"], "BRCA1")
+        self.assertEqual(entry["RNA_protein_agreement"]["reliability"], "Uncertain")
+
+        fake_client.get_text.return_value = json.dumps([{"Gene": "BRCA1", "Ensembl": ""}])
+        with self.assertRaises(ValueError):
+            hpa_cli.resolve_ensembl_id("BRCA1", mock=False, client=fake_client)
+
+    def test_tissues_filter_validation_and_bom_tissue_subcellular_edge_cases(self) -> None:
+        """Invalid/empty/zero-match --tissues must fail closed; tissue/subcellular edge cases must be handled accurately."""
+        with self.assertRaises(ValueError):
+            hpa_cli._parse_tissues_arg(" , , ")
+        with self.assertRaises(ValueError):
+            hpa_cli.get_tissue_expression("ENSG00000141510", tissues=[], mock=True)
+        with self.assertRaises(ValueError):
+            hpa_cli.get_tissue_expression("ENSG00000141510", tissues=["nonexistent_tissue"], mock=True)
+        self.assertEqual(
+            hpa_cli.main(["get-tissue-expression", "ENSG00000141510", "--tissues", " , ", "--mock"]),
+            1,
+        )
+
+        # Tissue IHC: blanks, duplicates, unmapped -> Other / Unmapped, explicit mapping={}
+        summary = vt.analyze_tissue_ihc(
+            {
+                "ensembl_id": "ENSG00000141510",
+                "gene_symbol": "TP53",
+                "tissues": [
+                    {"tissue": "", "level": "High"},
+                    {"tissue": "liver", "level": "Low"},
+                    {"tissue": "Liver", "level": "High"},
+                    {"tissue": "mystery_organ", "level": "Medium"},
+                ],
+            },
+            mapping={},
+        )
+        self.assertEqual(summary["total_tissues_profiled"], 2)
+        self.assertEqual(summary["high_expression_count"], 1)
+        self.assertEqual(summary["medium_expression_count"], 1)
+        self.assertIn("Other / Unmapped", summary["organ_systems"])
+        self.assertNotIn("Musculoskeletal", summary["organ_systems"])
+
+        # UTF-8 BOM JSON and non-dict rejection
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bom_in = Path(tmpdir) / "bom_ihc.json"
+            bom_in.write_bytes(
+                b"\xef\xbb\xbf" + json.dumps({"tissues": [{"tissue": "liver", "level": "High"}]}).encode("utf-8")
+            )
+            rc = vt.main([
+                "--input_json", str(bom_in),
+                "--output_json", str(Path(tmpdir) / "out.json"),
+                "--output_html", str(Path(tmpdir) / "out.html"),
+            ])
+            self.assertEqual(rc, 0)
+            with self.assertRaises(ValueError):
+                vt.analyze_tissue_ihc([])  # type: ignore[arg-type]
+
+        # Subcellular: semicolon delimiters, whitespace-padded Main, Main precedence over Additional, ontology={}, null agreement
+        sub_enriched = vs.enrich_subcellular_data(
+            {
+                "ensembl_id": "ENSG00000141510",
+                "gene_symbol": "TP53",
+                "Subcellular main location": " Nucleoplasm ; Cytosol ",
+                "Subcellular additional location": "Vesicles",
+                "RNA_protein_agreement": None,
+            },
+            ontology={},
+        )
+        self.assertEqual(sub_enriched["main_locations"], ["Nucleoplasm", "Cytosol"])
+        tiers = {a["name"]: a["localization_type"] for a in sub_enriched["annotations"]}
+        self.assertEqual(tiers["Nucleoplasm"], "Main")
+        self.assertEqual(tiers["Cytosol"], "Main")
+        self.assertEqual(tiers["Vesicles"], "Additional")
+
+        svg_precedence = vs.render_subcellular_svg(
+            {
+                "annotations": [
+                    {"name": "Nucleoplasm", "localization_type": "Main", "svg_element_id": "cell-organelle-nucleoplasm"},
+                    {"name": "Nuclear bodies", "localization_type": "Additional", "svg_element_id": "cell-organelle-nucleoplasm"},
+                ]
+            }
+        )
+        self.assertIn('id="cell-organelle-nucleoplasm" class="organelle-node organelle-active-main"', svg_precedence)
+
+    def test_generate_dashboard_explicit_missing_concordance_and_validation(self) -> None:
+        """Missing explicit --concordance_json must fail closed; Python payload validator must reject malformed shapes."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rc = gd.main([
+                "--gene_symbol", "TP53",
+                "--atlas_entry", str(PROJECT_ROOT / "sample_data" / "tp53_entry.json"),
+                "--subcellular_json", str(PROJECT_ROOT / "sample_data" / "tp53_subcellular.json"),
+                "--tissue_json", str(PROJECT_ROOT / "sample_data" / "tp53_tissue_ihc.json"),
+                "--concordance_json", str(Path(tmpdir) / "DOES_NOT_EXIST.json"),
+                "--output", str(Path(tmpdir) / "out.html"),
+            ])
+            self.assertEqual(rc, 1)
+
+        with self.assertRaises(ValueError):
+            gd.validate_dashboard_payload({
+                "gene_symbol": "TP53",
+                "ensembl_id": "ENSG1",
+                "uniprot_id": "P04637",
+                "gene_description": "desc",
+                "validation_status": "Approved",
+                "rna_protein_agreement": {},
+                "subcellular_summary": {},
+                "tissue_ihc_summary": {},
+                "concordance_summary": {},
+                "pathology_summary": {},
+            })
+
 
 class TestEndToEndPipelineAndDashboard(unittest.TestCase):
     """End-to-end system tests validating CLI execution and dashboard.html output."""
 
     def test_pipeline_cli_execution_and_dashboard_verification(self) -> None:
-        """Run skills/human_protein_atlas_database_visualize/scripts/run_pipeline.py end-to-end."""
+        """Run skills/human_protein_atlas_database_visualize/scripts/run_pipeline.py end-to-end without mutating tracked dashboard.html."""
+        root_dashboard = PROJECT_ROOT / "dashboard.html"
+        nested_dashboard = NESTED_SKILL_DIR / "dashboard.html"
+        root_before = root_dashboard.read_bytes()
+        nested_before = nested_dashboard.read_bytes()
+
         with tempfile.TemporaryDirectory() as tmpdir:
             cmd = [
                 sys.executable,
@@ -203,8 +401,21 @@ class TestEndToEndPipelineAndDashboard(unittest.TestCase):
                 "-o",
                 tmpdir,
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            env = dict(os.environ)
+            env["GTK_THEME"] = "Adwaita:dark"
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
             self.assertEqual(proc.returncode, 0, f"Pipeline failed: {proc.stderr}")
+
+            self.assertEqual(
+                root_dashboard.read_bytes(),
+                root_before,
+                "Running run_pipeline.py with -o must not overwrite tracked root dashboard.html",
+            )
+            self.assertEqual(
+                nested_dashboard.read_bytes(),
+                nested_before,
+                "Running run_pipeline.py with -o must not overwrite tracked nested dashboard.html",
+            )
 
             dashboard_file = Path(tmpdir) / "dashboard.html"
             self.assertTrue(dashboard_file.exists(), "dashboard.html was not generated")

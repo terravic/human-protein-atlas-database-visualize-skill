@@ -16,13 +16,20 @@
 
 from __future__ import annotations
 
+import io
 import json
+import math
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 NESTED_SKILL_DIR = PROJECT_ROOT / "skills" / "human_protein_atlas_database_visualize"
@@ -33,7 +40,19 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import generate_dashboard as gd  # noqa: E402
 import hpa_cli  # noqa: E402
+import run_pipeline as rp  # noqa: E402
+import visualize_concordance as vc  # noqa: E402
 import visualize_subcellular as vs  # noqa: E402
+import visualize_tissue_ihc as vt  # noqa: E402
+
+
+def _render_fresh_tp53_dashboard() -> str:
+    """Compile a fresh TP53 dashboard directly from generate_dashboard.py."""
+    entry = hpa_cli.get_atlas_entry("ENSG00000141510", mock=True)
+    sub = hpa_cli.get_subcellular_location("ENSG00000141510", mock=True)
+    ihc = hpa_cli.get_tissue_expression("ENSG00000141510", mock=True)
+    payload = gd.build_dashboard_payload("TP53", entry, sub, ihc)
+    return gd.render_dashboard_html(payload)
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -135,8 +154,8 @@ class TestSecurityControls(unittest.TestCase):
         self.assertNotIn('onclick="alert(1)"', svg_html)
 
     def test_dashboard_csp_meta_policy_and_zero_external_assets(self) -> None:
-        """Compiled dashboard.html must include a restrictive CSP and zero third-party URLs."""
-        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        """Freshly compiled dashboard HTML must include a restrictive CSP and zero third-party URLs."""
+        html_text = _render_fresh_tp53_dashboard()
         self.assertIn('http-equiv="Content-Security-Policy"', html_text)
         self.assertIn("default-src 'none'", html_text)
         self.assertIn("font-src 'self' data:", html_text)
@@ -154,53 +173,219 @@ class TestSecurityControls(unittest.TestCase):
             self.assertNotIn(host, html_text.lower())
 
     def test_embedded_js_syntax_and_sanitization_helpers_via_node(self) -> None:
-        """Validate generated dashboard JS syntax and runtime behavior of security helpers."""
+        """Validate generated dashboard JS syntax, security helpers, depth-9 proto guard, bindDashboardPayload, and filtered CSV."""
         if shutil.which("node") is None:
             self.skipTest("node runtime not installed")
 
-        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        html_text = _render_fresh_tp53_dashboard()
+        data_match = re.search(
+            r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
+            html_text,
+            flags=re.DOTALL,
+        )
+        cat_match = re.search(
+            r'<script id="hpa-profiles-catalog" type="application/json">\s*(.*?)\s*</script>',
+            html_text,
+            flags=re.DOTALL,
+        )
         scripts = re.findall(r"<script(?![^>]*application/json)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
+        self.assertIsNotNone(data_match)
+        self.assertIsNotNone(cat_match)
         self.assertEqual(len(scripts), 1)
         js_code = scripts[0]
 
         harness = (
             "const vm = require('vm');\n"
-            "const fakeDoc = {\n"
-            "  getElementById: (id) => ({ textContent: id === 'hpa-dashboard-data' ? '{}' : '{}' }),\n"
-            "  addEventListener: () => {},\n"
-            "  documentElement: { setAttribute: () => {}, getAttribute: () => 'dark', classList: { toggle: () => {} } },\n"
-            "};\n"
+            "const assert = require('assert');\n"
+            "function makeEl(id) {\n"
+            "  const attrs = new Map();\n"
+            "  const classes = new Set();\n"
+            "  const el = {\n"
+            "    id, innerHTML: '', textContent: '', value: '', style: {}, className: '', options: [],\n"
+            "    classList: { add: c => classes.add(c), remove: c => classes.delete(c),\n"
+            "      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),\n"
+            "      contains: c => classes.has(c) },\n"
+            "    setAttribute: (k, v) => attrs.set(k, String(v)),\n"
+            "    getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),\n"
+            "    removeAttribute: k => attrs.delete(k),\n"
+            "    addEventListener: () => {}, querySelector: () => null, querySelectorAll: () => [], closest: () => null,\n"
+            "    appendChild: child => { if (el.options) el.options.push(child); },\n"
+            "    click: () => {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 840, height: 480 })\n"
+            "  };\n"
+            "  return el;\n"
+            "}\n"
+            "const els = new Map();\n"
+            "const getEl = id => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };\n"
+            f"getEl('hpa-dashboard-data').textContent = {json.dumps(data_match.group(1))};\n"
+            f"getEl('hpa-profiles-catalog').textContent = {json.dumps(cat_match.group(1))};\n"
+            "const orgPlasma = makeEl('cell-organelle-plasma-membrane');\n"
+            "orgPlasma.setAttribute('data-name', 'Plasma membrane');\n"
+            "orgPlasma.setAttribute('data-go', 'GO:0005886');\n"
+            "const orgCytosol = makeEl('cell-organelle-cytosol');\n"
+            "orgCytosol.setAttribute('data-name', 'Cytosol');\n"
+            "orgCytosol.setAttribute('data-go', 'GO:0005829');\n"
+            "const orgNodes = [orgPlasma, orgCytosol];\n"
+            "let lastBlobParts = null;\n"
+            "function FakeBlob(parts) { lastBlobParts = parts; }\n"
+            "const docEl = makeEl('html'); docEl.setAttribute('data-theme', 'dark');\n"
             "const ctx = {\n"
-            "  document: fakeDoc,\n"
-            "  window: { location: { origin: 'https://local.test', protocol: 'file:' } },\n"
-            "  URL,\n"
-            "  Set, Object, Array, Number, String, Math, JSON, Date, RegExp,\n"
+            "  document: {\n"
+            "    documentElement: docEl, getElementById: getEl, createElement: makeEl,\n"
+            "    createTextNode: t => ({ textContent: t }),\n"
+            "    querySelector: () => null,\n"
+            "    querySelectorAll: sel => (sel === '.organelle-node' ? orgNodes : []),\n"
+            "    addEventListener: () => {},\n"
+            "  },\n"
+            "  window: { location: { origin: 'https://local.test', protocol: 'file:' }, scrollX: 0, scrollY: 0, scrollTo: () => {}, addEventListener: () => {} },\n"
+            "  Blob: FakeBlob,\n"
+            "  URL: Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} }),\n"
+            "  Set, Map, Object, Array, Number, String, Boolean, Math, JSON, Date, RegExp, isFinite, parseFloat, parseInt,\n"
             "};\n"
             "vm.createContext(ctx);\n"
             f"vm.runInContext({json.dumps(js_code)}, ctx);\n"
-            "const assert = require('assert');\n"
             "assert.strictEqual(ctx.escapeHtml('<img src=x onerror=\"1\">'), '&lt;img src=x onerror=&quot;1&quot;&gt;');\n"
             "assert.strictEqual(ctx.sanitizeCsvCell('=CMD()'), '\"\\'=CMD()\"');\n"
+            "assert.strictEqual(ctx.sanitizeCsvCell(' =CMD()'), '\"\\' =CMD()\"');\n"
+            "assert.strictEqual(ctx.sanitizeCsvCell('  +1+1'), '\"\\'  +1+1\"');\n"
+            "assert.strictEqual(ctx.sanitizeCsvCell('\\t=1'), '\"\\'\\t=1\"');\n"
             "assert.strictEqual(ctx.sanitizeCsvCell('+1+1'), '\"\\'+1+1\"');\n"
             "assert.strictEqual(ctx.sanitizeCsvCell('a\"b'), '\"a\"\"b\"');\n"
             "assert.strictEqual(ctx.sanitizeFilenameSegment('../TP53;rm'), '___TP53_rm');\n"
             "assert.strictEqual(ctx.resolveSameOriginSseUrl('/events'), '/events');\n"
             "assert.strictEqual(ctx.resolveSameOriginSseUrl('https://evil.example/events'), null);\n"
+            # Prototype pollution at root and depth > 8
             "const badProto = JSON.parse('{\"gene_symbol\":\"TP53\",\"ensembl_id\":\"ENSG00000141510\",\"tissue_ihc_summary\":{},\"__proto__\":{\"polluted\":true}}');\n"
             "assert.strictEqual(ctx.validateDashboardPayload(badProto), false);\n"
+            "const deepProto = JSON.parse('{\"gene_symbol\":\"TP53\",\"ensembl_id\":\"ENSG00000141510\",\"tissue_ihc_summary\":{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{\"__proto__\":{\"polluted\":true}}}}}}}}}}}');\n"
+            "assert.strictEqual(ctx.validateDashboardPayload(deepProto), false);\n"
+            # Schema shape parity
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{}}), true);\n"
-            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'BAD',tissue_ihc_summary:{}}), false);\n"
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG1',tissue_ihc_summary:{}}), false);\n"
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:[]}), false);\n"
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{},subcellular_summary:{main_locations:'str'}}), false);\n"
+            # Multi-tab DOM binding on profile switch (TP53 -> ERBB2)
+            "ctx.switchGeneProfile('ERBB2');\n"
+            "assert.strictEqual(getEl('profile-selector').value, 'ERBB2');\n"
+            "assert.ok(getEl('pathology-table-body').innerHTML.includes('Cervical cancer'), 'Pathology table must update to ERBB2');\n"
+            "assert.ok(getEl('pathology-summary-desc').textContent.includes('Gene amplification'), 'Pathology desc must update to ERBB2');\n"
+            "assert.ok(getEl('go-annotation-tbody').innerHTML.includes('Plasma membrane'), 'GO table must update to ERBB2');\n"
+            "assert.ok(getEl('phys-insp-subtitle').textContent.includes('ERBB2'), '3D inspector must update to ERBB2');\n"
+            "assert.strictEqual(getEl('insp-name').textContent, 'Plasma membrane, Cell junctions');\n"
+            "assert.strictEqual(orgPlasma.getAttribute('aria-label'), 'Plasma membrane (GO:0005886) [MAIN]');\n"
+            "assert.strictEqual(orgPlasma.getAttribute('stroke-dasharray'), null);\n"
+            "assert.strictEqual(orgCytosol.getAttribute('aria-label'), 'Cytosol (GO:0005829) [ADDITIONAL]');\n"
+            "assert.strictEqual(orgCytosol.getAttribute('stroke-dasharray'), '6,3.5');\n"
+            # Filtered CSV export respects #explorer-search
+            "getEl('explorer-search').value = 'liver';\n"
+            "ctx.exportTissueCsv();\n"
+            "const csvLines = lastBlobParts[0].split('\\n');\n"
+            "assert.strictEqual(csvLines.length, 2, 'Filtered CSV must contain header + 1 liver row, got ' + csvLines.length);\n"
+            "assert.ok(csvLines[1].toLowerCase().includes('liver'));\n"
         )
         proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f"Node helper tests failed: {proc.stderr}")
+
+    def test_stored_xss_sinks_and_nan_json_rejected(self) -> None:
+        """Pre-enriched counts, system_color, quadrant_counts, and NaN JSON must neutralize/reject attacks."""
+        entry = hpa_cli.get_atlas_entry("ENSG00000141510", mock=True)
+        sub = hpa_cli.get_subcellular_location("ENSG00000141510", mock=True)
+        ihc = vt.analyze_tissue_ihc(hpa_cli.get_tissue_expression("ENSG00000141510", mock=True))
+        ihc["total_tissues_profiled"] = '<img src=x onerror="alert(3)">'
+        payload = gd.build_dashboard_payload("TP53", entry, sub, ihc)
+        with self.assertRaises(ValueError):
+            gd.render_dashboard_html(payload)
+
+        bad_color_ihc = vt.analyze_tissue_ihc(hpa_cli.get_tissue_expression("ENSG00000141510", mock=True))
+        bad_color_ihc["ranked_organ_systems"][0]["system_color"] = 'red"><img src=x onerror=alert(1)>'
+        ihc_html = vt.render_tissue_ihc_html(bad_color_ihc)
+        self.assertNotIn("onerror=", ihc_html)
+        self.assertIn("background-color:#787774", ihc_html)
+
+        bad_conc = {
+            "concordance_score": 0.5,
+            "concordance_classification": "Moderate",
+            "reliability": "Approved",
+            "quadrant_counts": {"Concordant High": "<img src=x onerror=alert(1)>"},
+        }
+        with self.assertRaises(ValueError):
+            vc.render_concordance_html(bad_conc)
+
+        with self.assertRaises(ValueError):
+            gd._safe_json_for_script_tag({"bad": float("nan")})
+
+    def test_http_redirect_ssrf_downgrade_and_retry_boundaries(self) -> None:
+        """Redirect handler must block off-host/HTTP redirects; client must validate bounds and skip 4xx retries."""
+        handler = hpa_cli._ValidatedRedirectHandler()
+        orig_req = urllib.request.Request("https://www.proteinatlas.org/ENSG00000141510.xml")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(orig_req, None, 302, "Found", {}, "https://evil.example/steal")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(orig_req, None, 301, "Moved", {}, "http://www.proteinatlas.org/ENSG00000141510.xml")
+        allowed_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "/ENSG00000141510.xml")
+        self.assertEqual(allowed_req.full_url, "https://www.proteinatlas.org/ENSG00000141510.xml")
+
+        for bad_qps in (float("nan"), float("inf"), 0, -1.0, True):
+            with self.assertRaises(ValueError):
+                hpa_cli.RateLimitedHttpClient(qps=bad_qps)
+
+        client = hpa_cli.RateLimitedHttpClient(qps=10.0)
+        handler_types = {type(h) for h in client._opener.handlers}
+        self.assertNotIn(urllib.request.ProxyHandler, handler_types)
+        self.assertNotIn(urllib.request.HTTPHandler, handler_types)
+
+        with self.assertRaises(ValueError):
+            client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", retries=0)
+        with self.assertRaises(ValueError):
+            client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", timeout=float("nan"))
+
+        err_404 = urllib.error.HTTPError(
+            "https://www.proteinatlas.org/ENSG00000141510.xml", 404, "Not Found", {}, None
+        )
+        with mock.patch.object(client, "_throttle"), \
+             mock.patch.object(client._opener, "open", side_effect=err_404) as mock_open, \
+             mock.patch("hpa_cli.time.sleep") as mock_sleep:
+            with self.assertRaises(RuntimeError):
+                client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", retries=3)
+            self.assertEqual(mock_open.call_count, 1)
+            mock_sleep.assert_not_called()
+
+        err_500 = urllib.error.HTTPError(
+            "https://www.proteinatlas.org/ENSG00000141510.xml", 500, "Server Error", {}, None
+        )
+        with mock.patch.object(client, "_throttle"), \
+             mock.patch.object(client._opener, "open", side_effect=err_500) as mock_open, \
+             mock.patch("hpa_cli.time.sleep") as mock_sleep:
+            with self.assertRaises(RuntimeError):
+                client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", retries=3)
+            self.assertEqual(mock_open.call_count, 3)
+            self.assertEqual(mock_sleep.call_args_list, [mock.call(0.5), mock.call(1.0)])
+
+    def test_license_guard_stderr_only_and_readonly_fallback(self) -> None:
+        """License notice must print only to stderr and never crash on read-only workspaces."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ro_root = Path(tmpdir) / "ro_ws"
+            ro_root.mkdir()
+            os.chmod(ro_root, 0o555)
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            try:
+                with mock.patch("hpa_cli.resolve_workspace_root", return_value=ro_root), \
+                     mock.patch("sys.stdout", out_buf), \
+                     mock.patch("sys.stderr", err_buf), \
+                     mock.patch("hpa_cli.Path.cwd", return_value=ro_root):
+                    hpa_cli.verify_license_guard()
+            finally:
+                os.chmod(ro_root, 0o755)
+            self.assertEqual(out_buf.getvalue(), "", "License notice must not write to stdout")
+            self.assertIn("NOTICE:", err_buf.getvalue())
 
 
 class TestAccessibilityAndHygiene(unittest.TestCase):
     """Verify WCAG 2.2 AA contrast, landmarks, ARIA semantics, legal drafts, and mirror parity."""
 
     def test_wcag_landmarks_aria_tabs_focus_and_reduced_motion(self) -> None:
-        """Dashboard HTML must satisfy WCAG 2.2 AA semantic structure and keyboard requirements."""
-        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        """Freshly rendered dashboard HTML must satisfy WCAG 2.2 AA semantic structure and keyboard requirements."""
+        html_text = _render_fresh_tp53_dashboard()
         for required_snippet in [
             'class="skip-link"',
             "<header",
@@ -286,6 +471,10 @@ class TestAccessibilityAndHygiene(unittest.TestCase):
                         f"Mirror mismatch between {root_file} and {mirrored}",
                     )
         self.assertEqual(
+            (PROJECT_ROOT / "SKILL.md").read_bytes(),
+            (NESTED_SKILL_DIR / "SKILL.md").read_bytes(),
+        )
+        self.assertEqual(
             (PROJECT_ROOT / "dashboard.html").read_bytes(),
             (NESTED_SKILL_DIR / "dashboard.html").read_bytes(),
         )
@@ -293,8 +482,9 @@ class TestAccessibilityAndHygiene(unittest.TestCase):
         # Verify zero absolute local paths and zero emoji codepoints in tracked text files
         abs_prefixes = tuple("/" + seg + "/" for seg in ("Users", "home", "usr/local"))
         emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+        excluded_dirs = {".git", ".pytest_cache", "__pycache__", ".venv", "venv", "output"}
         for p in PROJECT_ROOT.rglob("*"):
-            if ".git" in p.parts or ".pytest_cache" in p.parts or "__pycache__" in p.parts:
+            if excluded_dirs.intersection(p.parts):
                 continue
             if not p.is_file() or p.suffix in {".png", ".jpg", ".pyc"}:
                 continue
@@ -370,8 +560,8 @@ class TestVisualizationCraftAndAdaptiveLod(unittest.TestCase):
         self.assertEqual(crossings, 0, f"Found {crossings} crossing subcellular callout leader lines")
 
     def test_dashboard_lod_controls_and_expanded_viewboxes(self) -> None:
-        """Compiled dashboard must expose LOD controls and spacious viewBoxes for all 4 visualizations."""
-        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        """Freshly compiled dashboard must expose LOD controls and spacious viewBoxes for all 4 visualizations."""
+        html_text = _render_fresh_tp53_dashboard()
         for svg_id, vbox in [
             ("hpa-3d-physics-viewport", "0 0 840 480"),
             ("hpa-relationship-node-map", "0 0 1240 680"),
@@ -398,7 +588,7 @@ class TestVisualizationCraftAndAdaptiveLod(unittest.TestCase):
         if shutil.which("node") is None:
             self.skipTest("node runtime not installed")
 
-        html_text = (PROJECT_ROOT / "dashboard.html").read_text(encoding="utf-8")
+        html_text = _render_fresh_tp53_dashboard()
         data_match = re.search(
             r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
             html_text,

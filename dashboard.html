@@ -437,8 +437,7 @@
           <label for="profile-selector" class="text-xs font-semibold" style="color: var(--text-secondary);">Dataset:</label>
           <select id="profile-selector" onchange="switchGeneProfile(this.value)"
                   class="control-btn font-mono">
-            <option value="TP53">TP53 (ENSG00000141510)</option>
-            <option value="ERBB2">ERBB2 / HER2 (ENSG00000141736)</option>
+            <option value="TP53" selected>TP53 (ENSG00000141510)</option><option value="ERBB2">ERBB2 / HER2 (ENSG00000141736)</option>
           </select>
 
           <label for="json-upload-input" class="control-btn file-upload-label" title="Load processed pipeline JSON file">
@@ -449,7 +448,7 @@
           <button type="button" onclick="exportDashboardJson()" class="control-btn primary">
             Export JSON
           </button>
-          <button type="button" onclick="exportTissueCsv()" class="control-btn font-mono">
+          <button type="button" onclick="exportTissueCsv(false)" class="control-btn font-mono">
             CSV
           </button>
           <button type="button" onclick="window.print()" class="control-btn font-mono">
@@ -1091,7 +1090,7 @@
               <label for="explorer-search" class="sr-only">Filter tissues by name, organ system, Uberon ID, or staining level</label>
               <input id="explorer-search" type="text" aria-label="Search tissue, organ system, Uberon ID, or IHC level" oninput="renderExplorerTable()" placeholder="Search tissue, organ system, or level..."
                      class="control-btn font-mono" style="min-width: 240px;" />
-              <button type="button" onclick="exportTissueCsv()" class="control-btn primary">
+              <button type="button" onclick="exportTissueCsv(true)" class="control-btn primary">
                 Export Filtered CSV
               </button>
             </div>
@@ -1176,14 +1175,19 @@
 
     function sanitizeCsvCell(value) {
       let str = String(value == null ? '' : value);
-      if (/^[=+\-@\t\r]/.test(str)) {
+      if (/^\s*[=+\-@]|^[\t\r\n]/.test(str)) {
         str = "'" + str;
       }
       return '"' + str.replace(/"/g, '""') + '"';
     }
 
+    function isPlainObject(val) {
+      return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+    }
+
     function hasForbiddenKeys(obj, depth) {
-      if (depth > 8 || !obj || typeof obj !== 'object') return false;
+      if (!obj || typeof obj !== 'object') return false;
+      if (depth > 8) return true;
       if (Array.isArray(obj)) {
         return obj.some(item => hasForbiddenKeys(item, depth + 1));
       }
@@ -1196,13 +1200,40 @@
     }
 
     function validateDashboardPayload(obj) {
-      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+      if (!isPlainObject(obj)) return false;
       if (hasForbiddenKeys(obj, 0)) return false;
       if (typeof obj.gene_symbol !== 'string' || !obj.gene_symbol.trim() || obj.gene_symbol.length > 64) return false;
-      if (typeof obj.ensembl_id !== 'string' || !/^ENSG[0-9]+$/.test(obj.ensembl_id.trim())) return false;
-      if (!obj.tissue_ihc_summary || typeof obj.tissue_ihc_summary !== 'object') return false;
-      if (obj.subcellular_summary && typeof obj.subcellular_summary !== 'object') return false;
-      if (obj.concordance_summary && typeof obj.concordance_summary !== 'object') return false;
+      if (typeof obj.ensembl_id !== 'string' || !/^ENSG\d{11}$/.test(obj.ensembl_id.trim())) return false;
+      if (!isPlainObject(obj.tissue_ihc_summary)) return false;
+
+      const ihc = obj.tissue_ihc_summary;
+      if (ihc.organ_systems !== undefined && !isPlainObject(ihc.organ_systems)) return false;
+      if (ihc.ranked_organ_systems !== undefined && !Array.isArray(ihc.ranked_organ_systems)) return false;
+      for (const k of ['total_tissues_profiled', 'high_expression_count', 'medium_expression_count', 'low_expression_count', 'not_detected_count']) {
+        if (ihc[k] !== undefined && (typeof ihc[k] !== 'number' || !Number.isFinite(ihc[k]) || ihc[k] < 0)) return false;
+      }
+
+      if (obj.subcellular_summary !== undefined) {
+        if (!isPlainObject(obj.subcellular_summary)) return false;
+        const sub = obj.subcellular_summary;
+        for (const k of ['main_locations', 'additional_locations', 'locations_all', 'active_organelle_ids', 'annotations']) {
+          if (sub[k] !== undefined && !Array.isArray(sub[k])) return false;
+        }
+      }
+
+      if (obj.concordance_summary !== undefined) {
+        if (!isPlainObject(obj.concordance_summary)) return false;
+        const conc = obj.concordance_summary;
+        if (conc.concordance_score !== undefined && (typeof conc.concordance_score !== 'number' || !Number.isFinite(conc.concordance_score))) return false;
+        if (conc.quadrant_counts !== undefined && !isPlainObject(conc.quadrant_counts)) return false;
+        if (conc.tissue_points !== undefined && !Array.isArray(conc.tissue_points)) return false;
+        if (conc.discordant_tissues !== undefined && !Array.isArray(conc.discordant_tissues)) return false;
+      }
+
+      if (obj.pathology_summary !== undefined) {
+        if (!isPlainObject(obj.pathology_summary)) return false;
+        if (obj.pathology_summary.cancer_types !== undefined && !Array.isArray(obj.pathology_summary.cancer_types)) return false;
+      }
       return true;
     }
 
@@ -1530,7 +1561,7 @@
       if (document.getElementById('conc-q-repression')) document.getElementById('conc-q-repression').textContent = (qCounts['Potential Translational Repression'] || 0) + ' tissues';
 
       const mainIds = new Set(
-        (sub.annotations || []).filter(a => a.localization_type === 'Main').map(a => a.svg_element_id)
+        (sub.annotations || []).filter(a => a && a.localization_type === 'Main').map(a => a.svg_element_id)
       );
       const activeIds = new Set(sub.active_organelle_ids || []);
       const strokeOnlyIds = new Set(['cell-organelle-actin', 'cell-organelle-microtubules']);
@@ -1538,22 +1569,32 @@
         const isAct = activeIds.has(el.id);
         const isMain = mainIds.has(el.id);
         const isStrokeOnly = strokeOnlyIds.has(el.id);
+        const locType = isAct ? (isMain ? 'Main' : 'Additional') : 'Not Detected';
+        const orgName = el.getAttribute('data-name') || el.id;
+        const orgGo = el.getAttribute('data-go') || 'GO:0005575';
         el.classList.toggle('organelle-active-main', isMain);
         el.classList.toggle('organelle-active-additional', isAct && !isMain);
         el.classList.toggle('organelle-inactive', !isAct);
+        el.setAttribute('aria-label', orgName + ' (' + orgGo + ') [' + locType.toUpperCase() + ']');
         if (isAct) {
           const c = isMain ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo;
           el.setAttribute('fill', isStrokeOnly ? 'none' : (isMain ? 'url(#subcell-main-grad)' : 'url(#subcell-add-grad)'));
           el.setAttribute('fill-opacity', isMain ? '0.82' : '0.62');
           el.setAttribute('stroke', c);
           el.setAttribute('stroke-width', isMain ? '2.4' : '2.1');
+          if (isMain) {
+            el.removeAttribute('stroke-dasharray');
+          } else {
+            el.setAttribute('stroke-dasharray', '6,3.5');
+          }
           el.setAttribute('filter', 'url(#subcell-active-glow)');
-          el.setAttribute('data-type', isMain ? 'Main' : 'Additional');
+          el.setAttribute('data-type', locType);
         } else {
           el.setAttribute('fill', isStrokeOnly ? 'none' : 'url(#subcell-inactive-grad)');
           el.setAttribute('fill-opacity', '0.52');
           el.setAttribute('stroke', 'var(--organelle-inactive-stroke)');
           el.setAttribute('stroke-width', '1.35');
+          el.removeAttribute('stroke-dasharray');
           el.removeAttribute('filter');
           el.setAttribute('data-type', 'Not Detected');
         }
@@ -1587,6 +1628,47 @@
         }
       });
 
+      const selector = document.getElementById('profile-selector');
+      if (selector) {
+        const geneKey = String(data.gene_symbol || '').trim();
+        let hasOpt = false;
+        if (selector.options) {
+          for (let i = 0; i < selector.options.length; i++) {
+            if (selector.options[i].value === geneKey) {
+              hasOpt = true;
+              break;
+            }
+          }
+        }
+        if (!hasOpt && geneKey && typeof document.createElement === 'function') {
+          const opt = document.createElement('option');
+          opt.value = geneKey;
+          opt.textContent = geneKey + ' (' + String(data.ensembl_id || '') + ')';
+          if (typeof selector.appendChild === 'function') selector.appendChild(opt);
+        }
+        selector.value = geneKey;
+      }
+
+      const physCat = document.getElementById('phys-insp-category');
+      if (physCat) physCat.textContent = 'Selected 3D Entity';
+      const physTitle = document.getElementById('phys-insp-title');
+      if (physTitle) physTitle.textContent = mainLocs;
+      const physSub = document.getElementById('phys-insp-subtitle');
+      if (physSub) physSub.textContent = 'Gene: ' + String(data.gene_symbol || '') + ' (' + String(data.ensembl_id || '') + ')';
+      const physDet = document.getElementById('phys-insp-details');
+      if (physDet) physDet.textContent = 'Select or hover any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.';
+
+      const inspType = document.getElementById('insp-type');
+      if (inspType) inspType.textContent = 'Active Compartment Summary';
+      const inspName = document.getElementById('insp-name');
+      if (inspName) inspName.textContent = mainLocs;
+      const inspGo = document.getElementById('insp-go');
+      if (inspGo) inspGo.textContent = 'Primary GO Mapped Compartments';
+      const inspDesc = document.getElementById('insp-desc');
+      if (inspDesc) inspDesc.textContent = 'Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.';
+
+      renderGoAnnotationsTable();
+      renderPathologySection();
       filterAnatomicalCards(currentAnatomicalFilter);
       renderConcordanceTable();
       renderExplorerTable();
@@ -3141,6 +3223,94 @@
       container.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' + cards.join('') + '</div>';
     }
 
+    function renderGoAnnotationsTable() {
+      const tbody = document.getElementById('go-annotation-tbody');
+      if (!tbody) return;
+      const annotations = (dashboardData.subcellular_summary && Array.isArray(dashboardData.subcellular_summary.annotations))
+        ? dashboardData.subcellular_summary.annotations
+        : [];
+      if (!annotations.length) {
+        tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
+          '<td colspan="5" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No subcellular GO annotations reported.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = annotations.map(ann => {
+        const isMain = ann && ann.localization_type === 'Main';
+        const badgeStyle = isMain
+          ? 'border: 1px solid var(--text-teal); color: var(--text-teal);'
+          : 'border: 1px solid var(--text-indigo); color: var(--text-indigo);';
+        const locTier = escapeHtml(String((ann && ann.localization_type) || ''));
+        const svgTarget = escapeHtml(String((ann && ann.svg_element_id) || ''));
+        return `<tr class="border-b cursor-pointer organelle-table-row" style="border-color: var(--border-color);" ` +
+          `data-organelle-id="${svgTarget}" tabindex="0" role="button">` +
+          `<td class="py-2.5 px-3 font-semibold">${escapeHtml((ann && ann.name) || '')}</td>` +
+          `<td class="py-2.5 px-3 font-mono text-xs">${escapeHtml((ann && ann.go_id) || '')}</td>` +
+          `<td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs font-semibold" style="${badgeStyle}">[${locTier.toUpperCase()}]</span></td>` +
+          `<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">${escapeHtml((ann && ann.category) || '')}</td>` +
+          `<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">${escapeHtml((ann && ann.description) || '')}</td>` +
+          `</tr>`;
+      }).join('');
+    }
+
+    function renderPathologySection() {
+      const pathSum = (dashboardData && dashboardData.pathology_summary) || {};
+      const statusStr = String(pathSum.prognostic_status || 'Not available');
+      const descEl = document.getElementById('pathology-summary-desc');
+      if (descEl) {
+        descEl.textContent = String(pathSum.cancer_types_summary || 'No cancer pathology prognostic profile available for this HPA entry.');
+      }
+      const badgeEl = document.getElementById('pathology-status-badge');
+      if (badgeEl) {
+        badgeEl.textContent = '[' + statusStr.toUpperCase() + '] Overall Prognostic Status: ' + statusStr;
+        const lower = statusStr.toLowerCase();
+        if (lower === 'unfavorable') {
+          badgeEl.style.border = '1px solid var(--text-rose)';
+          badgeEl.style.color = 'var(--text-rose)';
+        } else if (lower === 'favorable') {
+          badgeEl.style.border = '1px solid var(--text-emerald)';
+          badgeEl.style.color = 'var(--text-emerald)';
+        } else {
+          badgeEl.style.border = '1px solid var(--control-border)';
+          badgeEl.style.color = 'var(--text-secondary)';
+        }
+      }
+      const tbody = document.getElementById('pathology-table-body');
+      if (!tbody) return;
+      const items = Array.isArray(pathSum.cancer_types) ? pathSum.cancer_types : [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
+          '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No cancer pathology breakdown reported for this HPA entry.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(cItem => {
+        const cName = escapeHtml(String((cItem && cItem.cancer) || ''));
+        const rawFrac = Number((cItem && cItem.high_medium_fraction) || 0);
+        const frac = Number.isFinite(rawFrac) ? rawFrac : 0;
+        const pctVal = Math.max(0, Math.min(100, Math.round(frac * 100)));
+        const prog = String((cItem && cItem.prognostic) || 'Non-prognostic');
+        const rawPval = Number((cItem && cItem.p_value) ?? 1.0);
+        const pval = Number.isFinite(rawPval) ? rawPval : 1.0;
+        let progStyle = 'border: 1px solid var(--control-border); color: var(--text-secondary);';
+        let barColor = '#0D9488';
+        if (prog.toLowerCase() === 'unfavorable') {
+          progStyle = 'border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;';
+          barColor = '#E11D48';
+        } else if (prog.toLowerCase() === 'favorable') {
+          progStyle = 'border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;';
+          barColor = '#059669';
+        }
+        return `<tr class="border-b" style="border-color: var(--border-color);">` +
+          `<td class="py-2 px-3 font-semibold text-sm">${cName}</td>` +
+          `<td class="py-2 px-3 w-48"><div class="flex items-center gap-2">` +
+          `<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">` +
+          `<div class="h-full" style="width:${pctVal}%; background-color: ${barColor};"></div></div>` +
+          `<span class="text-xs font-mono w-10 text-right">${pctVal}%</span></div></td>` +
+          `<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="${progStyle}">[${escapeHtml(prog.toUpperCase())}]</span></td>` +
+          `<td class="py-2 px-3 font-mono text-xs">p = ${pval.toFixed(5)}</td>` +
+          `</tr>`;
+      }).join('');
+    }
+
     function renderConcordanceTable() {
       const tbody = document.getElementById('concordance-table-body');
       if (!tbody) return;
@@ -3189,17 +3359,22 @@
       return rows;
     }
 
-    function renderExplorerTable() {
-      const tbody = document.getElementById('explorer-table-body');
-      if (!tbody) return;
-      const q = (document.getElementById('explorer-search')?.value || '').toLowerCase().trim();
-      const rows = getFlatTissueRows().filter(r =>
+    function getFilteredTissueRows() {
+      const searchEl = document.getElementById('explorer-search');
+      const q = (searchEl && typeof searchEl.value === 'string' ? searchEl.value : '').toLowerCase().trim();
+      return getFlatTissueRows().filter(r =>
         !q ||
         r.organ_system.toLowerCase().includes(q) ||
         r.tissue.toLowerCase().includes(q) ||
         r.level.toLowerCase().includes(q) ||
         r.uberon_id.toLowerCase().includes(q)
       );
+    }
+
+    function renderExplorerTable() {
+      const tbody = document.getElementById('explorer-table-body');
+      if (!tbody) return;
+      const rows = getFilteredTissueRows();
       tbody.innerHTML = rows.map(r => {
         const lvlColor = r.score === 3
           ? 'var(--text-rose)'
@@ -3228,8 +3403,9 @@
       URL.revokeObjectURL(url);
     }
 
-    function exportTissueCsv() {
-      const rows = getFlatTissueRows();
+    function exportTissueCsv(filteredOnly) {
+      const useFilter = (filteredOnly !== false);
+      const rows = useFilter ? getFilteredTissueRows() : getFlatTissueRows();
       const header = ['organ_system,tissue,uberon_id,cell_type,ihc_level,ihc_score,rna_ntpm'];
       const lines = rows.map(r =>
         [

@@ -20,7 +20,9 @@ import argparse
 import html
 import json
 import logging
+import math
 from pathlib import Path
+import re
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +34,8 @@ logger = logging.getLogger("visualize_tissue_ihc")
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 MAPPING_PATH = SKILL_DIR / "references" / "tissue_organ_mapping.json"
+
+SAFE_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 LEVEL_TO_SCORE: Dict[str, int] = {
     "high": 3,
@@ -75,11 +79,40 @@ def analyze_tissue_ihc(
     mapping: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Group normal human tissues into 10 organ systems and compute quantitative IHC scores."""
-    organ_map = mapping or load_tissue_mapping()
+    if not isinstance(raw_ihc, dict):
+        raise ValueError("Tissue IHC input must be a JSON object.")
+    organ_map = load_tissue_mapping() if mapping is None else mapping
     organ_map_lower = {k.lower(): v for k, v in organ_map.items()}
 
     tissues_list = raw_ihc.get("tissues", [])
+    if not isinstance(tissues_list, list):
+        raise ValueError("Tissue IHC 'tissues' field must be a list.")
     organ_systems: Dict[str, List[Dict[str, Any]]] = {sys_name: [] for sys_name in CANONICAL_ORGAN_SYSTEMS}
+
+    deduped: Dict[str, Dict[str, Any]] = {}
+    for entry in tissues_list:
+        if not isinstance(entry, dict):
+            continue
+        tissue_name = str(entry.get("tissue", "")).strip()
+        if not tissue_name:
+            continue
+        raw_level = str(entry.get("level", "Not detected")).strip()
+        score = LEVEL_TO_SCORE.get(raw_level.lower(), 0)
+        canonical_level = (
+            "High" if score == 3 else
+            "Medium" if score == 2 else
+            "Low" if score == 1 else
+            "Not detected"
+        )
+        t_key = tissue_name.lower()
+        existing = deduped.get(t_key)
+        if existing is None or score > existing["score"]:
+            deduped[t_key] = {
+                "tissue": tissue_name,
+                "level": canonical_level,
+                "score": score,
+                "cell_type": entry.get("cell_type", "glandular cells"),
+            }
 
     counts = {
         "High": 0,
@@ -88,28 +121,19 @@ def analyze_tissue_ihc(
         "Not detected": 0,
     }
 
-    for entry in tissues_list:
-        tissue_name = str(entry.get("tissue", "")).strip()
-        if not tissue_name:
-            continue
-        raw_level = str(entry.get("level", "Not detected")).strip()
-        norm_key = raw_level.lower()
-        score = LEVEL_TO_SCORE.get(norm_key, 0)
-        canonical_level = (
-            "High" if score == 3 else
-            "Medium" if score == 2 else
-            "Low" if score == 1 else
-            "Not detected"
-        )
+    for t_key, item in deduped.items():
+        tissue_name = item["tissue"]
+        canonical_level = item["level"]
+        score = item["score"]
         counts[canonical_level] += 1
 
-        meta = organ_map_lower.get(tissue_name.lower(), {
-            "organ_system": "Musculoskeletal",
-            "organ": tissue_name.lower(),
-            "color": "#0D9488",
+        meta = organ_map_lower.get(t_key, {
+            "organ_system": "Other / Unmapped",
+            "organ": t_key,
+            "color": "#787774",
             "uberon_id": "UBERON:0000479",
         })
-        sys_name = meta.get("organ_system", "Musculoskeletal")
+        sys_name = meta.get("organ_system", "Other / Unmapped")
         if sys_name not in organ_systems:
             organ_systems[sys_name] = []
 
@@ -118,9 +142,9 @@ def analyze_tissue_ihc(
             "organ": meta.get("organ", tissue_name),
             "level": canonical_level,
             "score": score,
-            "cell_type": entry.get("cell_type", "glandular cells"),
+            "cell_type": item["cell_type"],
             "uberon_id": meta.get("uberon_id", "UBERON:0000479"),
-            "color": meta.get("color", "#0D9488"),
+            "color": meta.get("color", "#787774"),
             "badge_color": BADGE_COLORS[canonical_level],
         })
 
@@ -158,7 +182,7 @@ def analyze_tissue_ihc(
         "ensembl_id": raw_ihc.get("ensembl_id", ""),
         "gene_symbol": raw_ihc.get("gene_symbol", ""),
         "verification": raw_ihc.get("verification", "Approved"),
-        "total_tissues_profiled": len(tissues_list),
+        "total_tissues_profiled": sum(counts.values()),
         "high_expression_count": counts["High"],
         "medium_expression_count": counts["Medium"],
         "low_expression_count": counts["Low"],
@@ -189,8 +213,14 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
 
     for sys_meta in ranked_meta:
         sys_name = sys_meta["organ_system"]
-        organ_score = sys_meta["organ_score"]
-        sys_color = sys_meta["system_color"]
+        raw_score = sys_meta.get("organ_score", 0.0)
+        if isinstance(raw_score, bool):
+            raise ValueError("organ_score must be a finite number.")
+        organ_score = float(raw_score)
+        if not math.isfinite(organ_score):
+            raise ValueError("organ_score must be a finite number.")
+        raw_color = str(sys_meta.get("system_color", "#787774")).strip()
+        sys_color = raw_color if SAFE_HEX_COLOR_RE.match(raw_color) else "#787774"
         sys_text_color = text_var_by_color.get(sys_color, "var(--text-teal, #0F766E)")
         tissues = organ_systems.get(sys_name, [])
         pct = max(0, min(100, int(round((organ_score / 3.0) * 100))))
@@ -259,13 +289,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not in_path.exists():
             raise FileNotFoundError(f"Input tissue IHC JSON file not found: {in_path}")
 
-        raw_ihc = json.loads(in_path.read_text(encoding="utf-8"))
+        raw_ihc = json.loads(in_path.read_text(encoding="utf-8-sig"))
         summary = analyze_tissue_ihc(raw_ihc)
         html_snippet = render_tissue_ihc_html(summary)
 
         out_json_path = Path(args.output_json)
         out_json_path.parent.mkdir(parents=True, exist_ok=True)
-        out_json_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        out_json_path.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         out_html_path = Path(args.output_html)
         out_html_path.parent.mkdir(parents=True, exist_ok=True)
