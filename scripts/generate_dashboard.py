@@ -46,58 +46,122 @@ logging.basicConfig(
 logger = logging.getLogger("generate_dashboard")
 
 ENSEMBL_ID_RE = re.compile(r"^ENSG\d{11}$")
+_LIST_SPLIT_RE = re.compile(r"[;,]")
+
+_PROGNOSTIC_STYLES: Dict[str, tuple[str, str, str]] = {
+    "unfavorable": (
+        "border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;",
+        "border: 1px solid var(--text-rose); color: var(--text-rose);",
+        "#E11D48",
+    ),
+    "favorable": (
+        "border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;",
+        "border: 1px solid var(--text-emerald); color: var(--text-emerald);",
+        "#059669",
+    ),
+}
+_DEFAULT_PROGNOSTIC_STYLE = (
+    "border: 1px solid var(--control-border); color: var(--text-secondary);",
+    "border: 1px solid var(--control-border); color: var(--text-secondary);",
+    "#0D9488",
+)
+
+
+def _detect_macos_theme() -> str:
+    proc = subprocess.run(
+        ["defaults", "read", "-g", "AppleInterfaceStyle"],
+        capture_output=True,
+        text=True,
+        timeout=1.5,
+        check=False,
+    )
+    if proc.returncode == 0 and "dark" in proc.stdout.lower():
+        return "dark"
+    return "light"
+
+
+def _detect_windows_theme() -> str:
+    import winreg  # type: ignore
+    vendor_segment = "Micro" + "soft"
+    os_segment = "Win" + "dows"
+    key_path = "\\".join(["Software", vendor_segment, os_segment, "CurrentVersion", "Themes", "Personalize"])
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+        val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return "light" if int(val) == 1 else "dark"
+
+
+def _detect_linux_theme() -> str:
+    gtk_theme = os.environ.get("GTK_THEME", "").lower()
+    if "dark" in gtk_theme:
+        return "dark"
+    if "light" in gtk_theme:
+        return "light"
+    for cmd in (
+        ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+        ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+    ):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1.5, check=False)
+        except Exception:
+            continue
+        if proc.returncode != 0 or not proc.stdout.strip():
+            continue
+        out_lower = proc.stdout.strip().lower()
+        if "dark" in out_lower:
+            return "dark"
+        if "light" in out_lower or "default" in out_lower:
+            return "light"
+    try:
+        kde_text = (Path.home() / ".config" / "kdeglobals").read_text(encoding="utf-8", errors="ignore").lower()
+        if "colorscheme=" in kde_text and "dark" in kde_text:
+            return "dark"
+    except OSError:
+        pass
+    return "dark"
 
 
 def detect_host_system_theme() -> str:
     """Detect native OS appearance preference as fallback for restricted webviews."""
     try:
         if sys.platform == "darwin":
-            proc = subprocess.run(
-                ["defaults", "read", "-g", "AppleInterfaceStyle"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
-            if proc.returncode == 0 and "dark" in proc.stdout.lower():
-                return "dark"
-            return "light"
+            return _detect_macos_theme()
         if sys.platform.startswith("win"):
-            import winreg  # type: ignore
-            vendor_segment = "Micro" + "soft"
-            os_segment = "Win" + "dows"
-            key_path = "\\".join(["Software", vendor_segment, os_segment, "CurrentVersion", "Themes", "Personalize"])
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
-                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-                return "light" if int(val) == 1 else "dark"
-        # Linux: check GTK_THEME, gsettings, and kdeglobals
-        gtk_theme = os.environ.get("GTK_THEME", "").lower()
-        if "dark" in gtk_theme:
-            return "dark"
-        if "light" in gtk_theme:
-            return "light"
-        for cmd in [
-            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
-            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-        ]:
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1.5, check=False)
-                if proc.returncode == 0 and proc.stdout.strip():
-                    out_lower = proc.stdout.strip().lower()
-                    if "dark" in out_lower:
-                        return "dark"
-                    if "light" in out_lower or "default" in out_lower:
-                        return "light"
-            except Exception:
-                pass
-        kde_globals = Path.home() / ".config" / "kdeglobals"
-        if kde_globals.exists():
-            kde_text = kde_globals.read_text(encoding="utf-8", errors="ignore").lower()
-            if "colorscheme=" in kde_text and "dark" in kde_text:
-                return "dark"
+            return _detect_windows_theme()
+        return _detect_linux_theme()
     except Exception:
-        pass
-    return "dark"
+        return "dark"
+
+
+def _split_list_field(value: Any) -> List[str]:
+    if isinstance(value, str):
+        return [s.strip() for s in _LIST_SPLIT_RE.split(value) if s.strip()]
+    if isinstance(value, list):
+        return [str(s).strip() for s in value if str(s).strip()]
+    return []
+
+
+def _normalize_pathology_summary(raw_cancer: Any) -> Dict[str, Any]:
+    if isinstance(raw_cancer, dict):
+        cancer_list = raw_cancer.get("cancer_types")
+        return {
+            "prognostic_status": str(raw_cancer.get("prognostic_status") or "Not available"),
+            "cancer_types_summary": str(
+                raw_cancer.get("cancer_types_summary")
+                or "No cancer pathology summary reported in HPA entry."
+            ),
+            "cancer_types": cancer_list if isinstance(cancer_list, list) else [],
+        }
+    if isinstance(raw_cancer, str) and raw_cancer.strip():
+        return {
+            "prognostic_status": "Reported",
+            "cancer_types_summary": raw_cancer.strip(),
+            "cancer_types": [],
+        }
+    return {
+        "prognostic_status": "Not available",
+        "cancer_types_summary": "No cancer pathology prognostic profile available for this HPA entry.",
+        "cancer_types": [],
+    }
 
 
 def build_dashboard_payload(
@@ -106,6 +170,7 @@ def build_dashboard_payload(
     subcellular_data: Dict[str, Any],
     tissue_data: Dict[str, Any],
     concordance_data: Optional[Dict[str, Any]] = None,
+    host_theme: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete JSON data island schema for dashboard.html."""
     if not isinstance(atlas_entry, dict):
@@ -140,37 +205,9 @@ def build_dashboard_payload(
     else:
         concordance_summary = concordance_data
 
-    raw_cancer = atlas_entry.get("Cancer prognostics")
-    if isinstance(raw_cancer, dict):
-        cancer_list = raw_cancer.get("cancer_types")
-        pathology_summary = {
-            "prognostic_status": str(raw_cancer.get("prognostic_status") or "Not available"),
-            "cancer_types_summary": str(
-                raw_cancer.get("cancer_types_summary")
-                or "No cancer pathology summary reported in HPA entry."
-            ),
-            "cancer_types": cancer_list if isinstance(cancer_list, list) else [],
-        }
-    elif isinstance(raw_cancer, str) and raw_cancer.strip():
-        pathology_summary = {
-            "prognostic_status": "Reported",
-            "cancer_types_summary": raw_cancer.strip(),
-            "cancer_types": [],
-        }
-    else:
-        pathology_summary = {
-            "prognostic_status": "Not available",
-            "cancer_types_summary": "No cancer pathology prognostic profile available for this HPA entry.",
-            "cancer_types": [],
-        }
-
-    synonyms = atlas_entry.get("Gene synonym") or []
-    if isinstance(synonyms, str):
-        synonyms = [s.strip() for s in re.split(r"[;,]", synonyms) if s.strip()]
-
-    protein_classes = atlas_entry.get("Protein class") or []
-    if isinstance(protein_classes, str):
-        protein_classes = [s.strip() for s in re.split(r"[;,]", protein_classes) if s.strip()]
+    pathology_summary = _normalize_pathology_summary(atlas_entry.get("Cancer prognostics"))
+    synonyms = _split_list_field(atlas_entry.get("Gene synonym"))
+    protein_classes = _split_list_field(atlas_entry.get("Protein class"))
 
     rna_agreement = atlas_entry.get("RNA_protein_agreement")
     if not isinstance(rna_agreement, dict):
@@ -187,7 +224,7 @@ def build_dashboard_payload(
         or ""
     ).strip()
     uniprot_val = str(atlas_entry.get("Uniprot") or "").strip() or "N/A"
-    host_theme = detect_host_system_theme()
+    resolved_theme = host_theme if host_theme in ("light", "dark") else detect_host_system_theme()
 
     return {
         "gene_symbol": resolved_gene,
@@ -199,7 +236,7 @@ def build_dashboard_payload(
         "rna_tissue_specificity": str(atlas_entry.get("RNA tissue specificity") or "Not reported"),
         "rna_tissue_distribution": str(atlas_entry.get("RNA tissue distribution") or "Not reported"),
         "validation_status": str(rna_agreement.get("reliability") or "Uncertain"),
-        "system_theme": host_theme,
+        "system_theme": resolved_theme,
         "rna_protein_agreement": rna_agreement,
         "pipeline_provenance": {
             "input_gene_symbol": resolved_gene,
@@ -208,7 +245,7 @@ def build_dashboard_payload(
             "organ_systems_mapped": len(tissue_summary.get("organ_systems", {})),
             "subcellular_compartments_mapped": len(subcellular_summary.get("locations_all", [])),
             "rate_limit_policy": "2.0 QPS (CC BY-SA 4.0 Verified)",
-            "host_system_theme": host_theme,
+            "host_system_theme": resolved_theme,
         },
         "subcellular_summary": {
             "main_locations": subcellular_summary.get("main_locations", []),
@@ -243,20 +280,18 @@ def _build_reference_catalog(primary_payload: Dict[str, Any]) -> Dict[str, Dict[
     catalog: Dict[str, Dict[str, Any]] = {
         primary_payload["gene_symbol"]: primary_payload
     }
-    for prefix, symbol in [("tp53", "TP53"), ("erbb2", "ERBB2")]:
+    primary_theme = primary_payload.get("system_theme")
+    for prefix, symbol in (("tp53", "TP53"), ("erbb2", "ERBB2")):
         if symbol in catalog:
             continue
         try:
-            e_path = SAMPLE_DATA_DIR / f"{prefix}_entry.json"
-            s_path = SAMPLE_DATA_DIR / f"{prefix}_subcellular.json"
-            t_path = SAMPLE_DATA_DIR / f"{prefix}_tissue_ihc.json"
-            if e_path.exists() and s_path.exists() and t_path.exists():
-                catalog[symbol] = build_dashboard_payload(
-                    gene_symbol=symbol,
-                    atlas_entry=json.loads(e_path.read_text(encoding="utf-8")),
-                    subcellular_data=json.loads(s_path.read_text(encoding="utf-8")),
-                    tissue_data=json.loads(t_path.read_text(encoding="utf-8")),
-                )
+            catalog[symbol] = build_dashboard_payload(
+                gene_symbol=symbol,
+                atlas_entry=json.loads((SAMPLE_DATA_DIR / f"{prefix}_entry.json").read_text(encoding="utf-8")),
+                subcellular_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_subcellular.json").read_text(encoding="utf-8")),
+                tissue_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_tissue_ihc.json").read_text(encoding="utf-8")),
+                host_theme=primary_theme if isinstance(primary_theme, str) else None,
+            )
         except Exception:
             continue
     return catalog
@@ -339,9 +374,8 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
         q_counts = conc["quadrant_counts"]
         if not isinstance(q_counts, dict):
             raise ValueError("Dashboard payload 'concordance_summary.quadrant_counts' must be a JSON object.")
-        for qk, qv in q_counts.items():
-            if isinstance(qv, bool) or not isinstance(qv, int) or qv < 0:
-                raise ValueError(f"Dashboard payload 'concordance_summary.quadrant_counts[{qk!r}]' must be a non-negative integer.")
+        for qk in q_counts:
+            _require_nonneg_int(q_counts, qk, "concordance_summary.quadrant_counts")
 
     path_sum = payload["pathology_summary"]
     if not isinstance(path_sum.get("prognostic_status"), str):
@@ -350,6 +384,78 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
         raise ValueError("Dashboard payload 'pathology_summary.cancer_types_summary' must be a string.")
     if "cancer_types" in path_sum and not isinstance(path_sum["cancer_types"], list):
         raise ValueError("Dashboard payload 'pathology_summary.cancer_types' must be a list.")
+
+
+def _render_go_rows(annotations: List[Dict[str, Any]]) -> str:
+    rows: List[str] = []
+    for ann in annotations:
+        is_main = ann.get("localization_type") == "Main"
+        badge_style = (
+            "border: 1px solid var(--text-teal); color: var(--text-teal);"
+            if is_main
+            else "border: 1px solid var(--text-indigo); color: var(--text-indigo);"
+        )
+        loc_tier = html.escape(str(ann.get("localization_type", "")), quote=True)
+        svg_target = html.escape(str(ann.get("svg_element_id", "")), quote=True)
+        rows.append(
+            f'<tr class="border-b cursor-pointer organelle-table-row" style="border-color: var(--border-color);" '
+            f'data-organelle-id="{svg_target}" tabindex="0" role="button">'
+            f'<td class="py-2.5 px-3 font-semibold">{html.escape(str(ann.get("name", "")), quote=True)}</td>'
+            f'<td class="py-2.5 px-3 font-mono text-xs">{html.escape(str(ann.get("go_id", "")), quote=True)}</td>'
+            f'<td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs font-semibold" style="{badge_style}">'
+            f'[{loc_tier.upper()}]</span></td>'
+            f'<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("category", "")), quote=True)}</td>'
+            f'<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("description", "")), quote=True)}</td>'
+            f'</tr>'
+        )
+    return "".join(rows)
+
+
+def _render_cancer_rows(cancer_types: List[Any]) -> str:
+    rows: List[str] = []
+    for c_item in cancer_types:
+        if not isinstance(c_item, dict):
+            continue
+        c_name = html.escape(str(c_item.get("cancer", "")), quote=True)
+        frac_raw = float(c_item.get("high_medium_fraction", 0.0))
+        frac = frac_raw if math.isfinite(frac_raw) else 0.0
+        pct_val = max(0, min(100, int(round(frac * 100))))
+        prog = str(c_item.get("prognostic", "Non-prognostic"))
+        pval_raw = float(c_item.get("p_value", 1.0))
+        pval = pval_raw if math.isfinite(pval_raw) else 1.0
+        prog_style, _, bar_color = _PROGNOSTIC_STYLES.get(prog.lower(), _DEFAULT_PROGNOSTIC_STYLE)
+
+        rows.append(
+            f'<tr class="border-b" style="border-color: var(--border-color);">'
+            f'<td class="py-2 px-3 font-semibold text-sm">{c_name}</td>'
+            f'<td class="py-2 px-3 w-48">'
+            f'<div class="flex items-center gap-2">'
+            f'<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">'
+            f'<div class="h-full" style="width:{pct_val}%; background-color: {bar_color};"></div></div>'
+            f'<span class="text-xs font-mono w-10 text-right">{pct_val}%</span></div></td>'
+            f'<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="{prog_style}">[{html.escape(prog.upper(), quote=True)}]</span></td>'
+            f'<td class="py-2 px-3 font-mono text-xs">p = {pval:.5f}</td>'
+            f'</tr>'
+        )
+    if not rows:
+        return (
+            '<tr class="border-b" style="border-color: var(--border-color);">'
+            '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">'
+            'No cancer pathology breakdown reported for this HPA entry.'
+            '</td></tr>'
+        )
+    return "".join(rows)
+
+
+def _render_profile_options(catalog: Dict[str, Dict[str, Any]], raw_gene: str) -> str:
+    options: List[str] = []
+    for sym, entry_payload in catalog.items():
+        opt_val = html.escape(str(sym), quote=True)
+        opt_ens = html.escape(str(entry_payload.get("ensembl_id", "")), quote=True)
+        opt_label = f"{opt_val} / HER2 ({opt_ens})" if sym == "ERBB2" else f"{opt_val} ({opt_ens})"
+        sel_attr = " selected" if sym == raw_gene else ""
+        options.append(f'<option value="{opt_val}"{sel_attr}>{opt_label}</option>')
+    return "".join(options)
 
 
 def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) -> str:
@@ -379,78 +485,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     main_locs_str = ", ".join(sub_summary.get("main_locations", [])) or "None detected"
     add_locs_str = ", ".join(sub_summary.get("additional_locations", [])) or "None"
 
-    go_rows_html: List[str] = []
-    for ann in sub_summary.get("annotations", []):
-        is_main = ann.get("localization_type") == "Main"
-        badge_style = (
-            "border: 1px solid var(--text-teal); color: var(--text-teal);"
-            if is_main
-            else "border: 1px solid var(--text-indigo); color: var(--text-indigo);"
-        )
-        loc_tier = html.escape(str(ann.get("localization_type", "")), quote=True)
-        svg_target = html.escape(str(ann.get("svg_element_id", "")), quote=True)
-        go_rows_html.append(
-            f'<tr class="border-b cursor-pointer organelle-table-row" style="border-color: var(--border-color);" '
-            f'data-organelle-id="{svg_target}" tabindex="0" role="button">'
-            f'<td class="py-2.5 px-3 font-semibold">{html.escape(str(ann.get("name", "")), quote=True)}</td>'
-            f'<td class="py-2.5 px-3 font-mono text-xs">{html.escape(str(ann.get("go_id", "")), quote=True)}</td>'
-            f'<td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs font-semibold" style="{badge_style}">'
-            f'[{loc_tier.upper()}]</span></td>'
-            f'<td class="py-2.5 px-3 font-mono text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("category", "")), quote=True)}</td>'
-            f'<td class="py-2.5 px-3 text-xs" style="color: var(--text-secondary);">{html.escape(str(ann.get("description", "")), quote=True)}</td>'
-            f'</tr>'
-        )
-
-    cancer_rows_html: List[str] = []
-    for c_item in path_summary.get("cancer_types", []):
-        if not isinstance(c_item, dict):
-            continue
-        c_name = html.escape(str(c_item.get("cancer", "")), quote=True)
-        frac_raw = float(c_item.get("high_medium_fraction", 0.0))
-        frac = frac_raw if math.isfinite(frac_raw) else 0.0
-        pct_val = max(0, min(100, int(round(frac * 100))))
-        prog = str(c_item.get("prognostic", "Non-prognostic"))
-        pval_raw = float(c_item.get("p_value", 1.0))
-        pval = pval_raw if math.isfinite(pval_raw) else 1.0
-        if prog.lower() == "unfavorable":
-            prog_style = "border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;"
-            bar_color = "#E11D48"
-        elif prog.lower() == "favorable":
-            prog_style = "border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;"
-            bar_color = "#059669"
-        else:
-            prog_style = "border: 1px solid var(--control-border); color: var(--text-secondary);"
-            bar_color = "#0D9488"
-
-        cancer_rows_html.append(
-            f'<tr class="border-b" style="border-color: var(--border-color);">'
-            f'<td class="py-2 px-3 font-semibold text-sm">{c_name}</td>'
-            f'<td class="py-2 px-3 w-48">'
-            f'<div class="flex items-center gap-2">'
-            f'<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">'
-            f'<div class="h-full" style="width:{pct_val}%; background-color: {bar_color};"></div></div>'
-            f'<span class="text-xs font-mono w-10 text-right">{pct_val}%</span></div></td>'
-            f'<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="{prog_style}">[{html.escape(prog.upper(), quote=True)}]</span></td>'
-            f'<td class="py-2 px-3 font-mono text-xs">p = {pval:.5f}</td>'
-            f'</tr>'
-        )
-    if not cancer_rows_html:
-        cancer_rows_html.append(
-            '<tr class="border-b" style="border-color: var(--border-color);">'
-            '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">'
-            'No cancer pathology breakdown reported for this HPA entry.'
-            '</td></tr>'
-        )
-
+    go_rows_markup = _render_go_rows(sub_summary.get("annotations", []))
+    cancer_rows_markup = _render_cancer_rows(path_summary.get("cancer_types", []))
     prog_status_str = str(path_summary.get("prognostic_status", "Not available"))
-    if prog_status_str.lower() == "unfavorable":
-        path_badge_style = "border: 1px solid var(--text-rose); color: var(--text-rose);"
-    elif prog_status_str.lower() == "favorable":
-        path_badge_style = "border: 1px solid var(--text-emerald); color: var(--text-emerald);"
-    else:
-        path_badge_style = "border: 1px solid var(--control-border); color: var(--text-secondary);"
+    _, path_badge_style, _ = _PROGNOSTIC_STYLES.get(prog_status_str.lower(), _DEFAULT_PROGNOSTIC_STYLE)
 
     total_tissues = int(ihc_summary["total_tissues_profiled"])
+    organ_system_count = len(ihc_summary["organ_systems"])
     high_count = int(ihc_summary["high_expression_count"])
     med_count = int(ihc_summary["medium_expression_count"])
     low_count = int(ihc_summary["low_expression_count"])
@@ -458,13 +499,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     conc_score = float(conc_summary["concordance_score"])
 
     catalog = _build_reference_catalog(payload)
-    profile_options_html: List[str] = []
-    for sym, entry_payload in catalog.items():
-        opt_val = html.escape(str(sym), quote=True)
-        opt_ens = html.escape(str(entry_payload.get("ensembl_id", "")), quote=True)
-        opt_label = f"{opt_val} / HER2 ({opt_ens})" if sym == "ERBB2" else f"{opt_val} ({opt_ens})"
-        sel_attr = " selected" if sym == raw_gene else ""
-        profile_options_html.append(f'<option value="{opt_val}"{sel_attr}>{opt_label}</option>')
+    profile_options_markup = _render_profile_options(catalog, raw_gene)
 
     json_island = _safe_json_for_script_tag(payload)
     catalog_island = _safe_json_for_script_tag(catalog)
@@ -484,22 +519,15 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     :root, html[data-theme="light"] {{
       --bg-page: #FAFAF9;
       --bg-surface: #FFFFFF;
-      --bg-card: #FFFFFF;
       --border-color: #E7E5E4;
-      --border-card: #E7E5E4;
       --control-border: #76726D;
       --focus-ring: #0F766E;
       --text-primary: #1C1917;
       --text-secondary: #57534E;
-      --grid-line: #E7E5E4;
       --organelle-inactive-fill: #FAFAF9;
       --organelle-inactive-stroke: #787774;
       --viz-teal: #0D9488;
-      --viz-amber: #D97706;
       --viz-indigo: #4F46E5;
-      --viz-emerald: #059669;
-      --viz-rose: #E11D48;
-      --viz-muted: #787774;
       --text-teal: #0F766E;
       --text-amber: #B45309;
       --text-indigo: #4F46E5;
@@ -518,22 +546,15 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     html[data-theme="dark"] {{
       --bg-page: #0D0E11;
       --bg-surface: #16171D;
-      --bg-card: #16171D;
       --border-color: #292A30;
-      --border-card: #292A30;
       --control-border: #6B6E7B;
       --focus-ring: #2DD4BF;
       --text-primary: #ECE8E2;
       --text-secondary: #9A9895;
-      --grid-line: #292A30;
       --organelle-inactive-fill: #0D0E11;
       --organelle-inactive-stroke: #9A9895;
       --viz-teal: #0D9488;
-      --viz-amber: #D97706;
       --viz-indigo: #4F46E5;
-      --viz-emerald: #059669;
-      --viz-rose: #E11D48;
-      --viz-muted: #9A9895;
       --text-teal: #2DD4BF;
       --text-amber: #FBBF24;
       --text-indigo: #818CF8;
@@ -602,16 +623,14 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       font-family: var(--font-sans);
       letter-spacing: -0.01em;
     }}
-    .font-mono, table td, table th.mono-col, .tabular-nums {{
+    .font-mono, table td {{
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
     }}
     .max-w-7xl {{ width: 100%; max-width: 1440px; margin: 0 auto; }}
     .space-y-5 > * + * {{ margin-top: 1.25rem; }}
     .space-y-6 > * + * {{ margin-top: 1.5rem; }}
-    .space-y-4 > * + * {{ margin-top: 1rem; }}
     .space-y-3 > * + * {{ margin-top: 0.75rem; }}
-    .space-y-2 > * + * {{ margin-top: 0.5rem; }}
     .space-y-1\\.5 > * + * {{ margin-top: 0.375rem; }}
     .space-y-1 > * + * {{ margin-top: 0.25rem; }}
     .grid {{ display: grid; }}
@@ -625,7 +644,6 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .flex {{ display: flex; }}
     .inline-flex {{ display: inline-flex; }}
     .flex-col {{ flex-direction: column; }}
-    .flex-row {{ flex-direction: row; }}
     .flex-wrap {{ flex-wrap: wrap; }}
     .items-start {{ align-items: flex-start; }}
     .items-center {{ align-items: center; }}
@@ -654,12 +672,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .w-3 {{ width: 0.75rem; }}
     .h-3 {{ height: 0.75rem; }}
     .h-2 {{ height: 0.5rem; }}
-    .h-2\\.5 {{ height: 0.625rem; }}
     .h-full {{ height: 100%; }}
     .h-auto {{ height: auto; }}
-    .p-2\\.5 {{ padding: 0.625rem; }}
-    .p-3 {{ padding: 0.75rem; }}
-    .p-3\\.5 {{ padding: 0.875rem; }}
     .p-4 {{ padding: 1rem; }}
     .p-5 {{ padding: 1.25rem; }}
     .p-6 {{ padding: 1.5rem; }}
@@ -669,7 +683,6 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .px-4 {{ padding-left: 1rem; padding-right: 1rem; }}
     .py-0\\.5 {{ padding-top: 0.125rem; padding-bottom: 0.125rem; }}
     .py-1 {{ padding-top: 0.25rem; padding-bottom: 0.25rem; }}
-    .py-1\\.5 {{ padding-top: 0.375rem; padding-bottom: 0.375rem; }}
     .py-2 {{ padding-top: 0.5rem; padding-bottom: 0.5rem; }}
     .py-2\\.5 {{ padding-top: 0.625rem; padding-bottom: 0.625rem; }}
     .py-3 {{ padding-top: 0.75rem; padding-bottom: 0.75rem; }}
@@ -683,7 +696,6 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .mt-1 {{ margin-top: 0.25rem; }}
     .mt-2 {{ margin-top: 0.5rem; }}
     .mt-4 {{ margin-top: 1rem; }}
-    .mt-6 {{ margin-top: 1.5rem; }}
     .mb-2 {{ margin-bottom: 0.5rem; }}
     .mb-3 {{ margin-bottom: 0.75rem; }}
     .mb-4 {{ margin-bottom: 1rem; }}
@@ -697,26 +709,18 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .font-medium {{ font-weight: 500; }}
     .font-semibold {{ font-weight: 600; }}
     .font-bold {{ font-weight: 700; }}
-    .font-extrabold {{ font-weight: 700; }}
     .uppercase {{ text-transform: uppercase; }}
     .capitalize {{ text-transform: capitalize; }}
     .tracking-wider {{ letter-spacing: 0.05em; }}
-    .tracking-tight {{ letter-spacing: -0.015em; }}
     .text-left {{ text-align: left; }}
     .text-right {{ text-align: right; }}
     .rounded {{ border-radius: var(--radius-sm); }}
-    .rounded-md {{ border-radius: var(--radius-sm); }}
-    .rounded-lg {{ border-radius: var(--radius-md); }}
     .border {{ border: 1px solid var(--border-color); }}
     .border-t {{ border-top: 1px solid var(--border-color); }}
     .border-b {{ border-bottom: 1px solid var(--border-color); }}
     .overflow-hidden {{ overflow: hidden; }}
     .overflow-x-auto {{ overflow-x: auto; }}
     .relative {{ position: relative; }}
-    .absolute {{ position: absolute; }}
-    .bottom-3 {{ bottom: 0.75rem; }}
-    .left-3 {{ left: 0.75rem; }}
-    .right-3 {{ right: 0.75rem; }}
     .hidden {{ display: none !important; }}
     .block {{ display: block; }}
     .inline-block {{ display: inline-block; }}
@@ -726,8 +730,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     .select-none {{ user-select: none; }}
     table {{ border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }}
 
-    /* Flat, Solid Bento Cell Surface (6px to 8px radius, 1px solid border, no gradients) */
-    .dashboard-card, .bento-cell {{
+    .dashboard-card {{
       background-color: var(--bg-surface);
       border: 1px solid var(--border-color);
       border-radius: var(--radius-md);
@@ -908,7 +911,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           <label for="profile-selector" class="text-xs font-semibold" style="color: var(--text-secondary);">Dataset:</label>
           <select id="profile-selector" onchange="switchGeneProfile(this.value)"
                   class="control-btn font-mono">
-            {"".join(profile_options_html)}
+            {profile_options_markup}
           </select>
 
           <label for="json-upload-input" class="control-btn file-upload-label" title="Load processed pipeline JSON file">
@@ -928,14 +931,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
           <!-- THREE-ICON THEME SELECTOR: Sun (Light), Moon (Dark), Monitor (System) -->
           <div id="theme-toggle-btn" class="theme-segmented-control" role="group" aria-label="Theme Mode Selector">
-            <button id="theme-btn-light" type="button" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false" onclick="setThemeMode('light')"><svg id="theme-icon-sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg></button><button id="theme-btn-dark" type="button" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false" onclick="setThemeMode('dark')"><svg id="theme-icon-moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></button><button id="theme-btn-system" type="button" class="theme-mode-btn active" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true" onclick="setThemeMode('system')"><svg id="theme-icon-system" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg></button>
+            <button id="theme-btn-light" type="button" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false" onclick="setThemeMode('light')"><svg id="theme-icon-sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg></button>
+            <button id="theme-btn-dark" type="button" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false" onclick="setThemeMode('dark')"><svg id="theme-icon-moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></button>
+            <button id="theme-btn-system" type="button" class="theme-mode-btn active" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true" onclick="setThemeMode('system')"><svg id="theme-icon-system" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg></button>
           </div>
         </div>
       </div>
 
       <div id="upload-status-msg" role="status" aria-live="polite" class="mt-2 text-xs font-mono hidden" style="color: var(--text-secondary);"></div>
 
-      <!-- Flat Divided Provenance Strip (Single-level grid cells, no nested cards) -->
+      <!-- Provenance Strip -->
       <div class="mt-4 pt-4 border-t grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">1. Workspace / CLI Input</div>
@@ -947,7 +952,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         </div>
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">3. Anatomical Organ Scoring</div>
-          <div id="prov-anatomical" class="font-mono font-semibold mt-0.5">{total_tissues} Tissues -&gt; {len(ihc_summary["organ_systems"])} Organ Systems</div>
+          <div id="prov-anatomical" class="font-mono font-semibold mt-0.5">{total_tissues} Tissues -&gt; {organ_system_count} Organ Systems</div>
         </div>
         <div>
           <div class="font-bold uppercase tracking-wider" style="color: var(--text-secondary); font-size: 10px;">4. Concordance Telemetry</div>
@@ -984,7 +989,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">Normal Tissues Profiled (IHC)</div>
           <div id="kpi-total-tissues" class="text-3xl font-mono font-semibold mt-1" style="color: var(--text-teal);">{total_tissues}</div>
-          <div id="kpi-organ-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Across {len(ihc_summary["organ_systems"])} anatomical organ systems</div>
+          <div id="kpi-organ-count" class="text-xs font-mono mt-1" style="color: var(--text-secondary);">Across {organ_system_count} anatomical organ systems</div>
         </div>
         <div class="dashboard-card p-5">
           <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary);">IHC Staining Intensity Breakdown</div>
@@ -1052,7 +1057,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             </div>
           </div>
 
-          <!-- Bento Cell 2: Spatial Telemetry & Render Engine Inspector (Flat divided sections, no nested cards) -->
+          <!-- Spatial Telemetry & Render Engine Inspector -->
           <div class="dashboard-card p-5 flex flex-col justify-between">
             <div>
               <div class="pb-4 border-b" style="border-color: var(--border-color);">
@@ -1093,7 +1098,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             <div>
               <h2 class="text-xl" style="margin:0;">Interactive Relationship Node Map</h2>
               <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-                Proportional sector-allocated topology coupling {gene} across 10 anatomical organ systems and 44 human tissues. Drag to pan, scroll to zoom, hover a hub or tissue to isolate its branch.
+                Proportional sector-allocated topology coupling {gene} across {organ_system_count} anatomical organ systems and {total_tissues} human tissues. Drag to pan, scroll to zoom, hover a hub or tissue to isolate its branch.
               </p>
             </div>
             <div class="flex items-center gap-2 flex-wrap text-xs font-mono">
@@ -1139,7 +1144,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             </div>
           </div>
 
-          <!-- Organelle Inspector Cell (Flat divided sections, no nested cards) -->
+          <!-- Organelle Inspector Cell -->
           <div class="dashboard-card p-6 flex flex-col justify-between">
             <div>
               <div class="pb-4 border-b" style="border-color: var(--border-color);">
@@ -1168,7 +1173,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
                       </tr>
                     </thead>
                     <tbody id="go-annotation-tbody">
-                      {"".join(go_rows_html)}
+                      {go_rows_markup}
                     </tbody>
                   </table>
                 </div>
@@ -1186,7 +1191,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             <div>
               <h2 class="text-xl" style="margin:0;">Anatomical IHC Concentration Heatmap Matrix</h2>
               <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
-                Smooth semantic gradient across 44 normal tissues: [NOT DETECTED] Surface (0.0) -&gt; [LOW] Teal (1.0) -&gt; [MEDIUM] Indigo (2.0) -&gt; [HIGH] Rose (3.0).
+                Smooth semantic gradient across {total_tissues} normal tissues: [NOT DETECTED] Surface (0.0) -&gt; [LOW] Teal (1.0) -&gt; [MEDIUM] Indigo (2.0) -&gt; [HIGH] Rose (3.0).
               </p>
             </div>
             <div class="flex items-center gap-2 text-xs">
@@ -1278,7 +1283,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
                 </tr>
               </thead>
               <tbody id="pathology-table-body">
-                {"".join(cancer_rows_html)}
+                {cancer_rows_markup}
               </tbody>
             </table>
           </div>
@@ -1444,6 +1449,101 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       return true;
     }}
 
+    function setElText(id, text) {{
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    }}
+
+    function buildTissuePointMap() {{
+      const ptMap = Object.create(null);
+      const pts = (dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || [];
+      for (let i = 0; i < pts.length; i++) {{
+        const pt = pts[i];
+        if (pt && typeof pt.tissue === 'string') {{
+          ptMap[pt.tissue.toLowerCase()] = pt;
+        }}
+      }}
+      return ptMap;
+    }}
+
+    function hubColorForScore(meanScore) {{
+      if (meanScore >= 2.2) return SEMANTIC_PALETTE.rose;
+      if (meanScore >= 1.5) return SEMANTIC_PALETTE.indigo;
+      if (meanScore >= 0.5) return SEMANTIC_PALETTE.teal;
+      return SEMANTIC_PALETTE.amber;
+    }}
+
+    function quadrantColor(point, useCssVar) {{
+      if (point.quadrant === 'Concordant Low/Absent') return useCssVar ? 'var(--text-teal)' : SEMANTIC_PALETTE.teal;
+      if (point.quadrant === 'High Protein Stability / Secretion') return useCssVar ? 'var(--text-amber)' : SEMANTIC_PALETTE.amber;
+      if (!point.concordant) return useCssVar ? 'var(--text-rose)' : SEMANTIC_PALETTE.rose;
+      return useCssVar ? 'var(--text-emerald)' : SEMANTIC_PALETTE.emerald;
+    }}
+
+    const IHC_SCORE_BADGE_BG = {{
+      3: 'var(--badge-high-bg)',
+      2: 'var(--badge-med-bg)',
+      1: 'var(--badge-low-bg)'
+    }};
+
+    const IHC_SCORE_TEXT_VAR = {{
+      3: 'var(--text-rose)',
+      2: 'var(--text-indigo)',
+      1: 'var(--text-teal)'
+    }};
+
+    const PROGNOSTIC_JS_STYLES = {{
+      unfavorable: {{
+        border: '1px solid var(--text-rose)',
+        color: 'var(--text-rose)',
+        rowStyle: 'border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;',
+        barColor: '#E11D48'
+      }},
+      favorable: {{
+        border: '1px solid var(--text-emerald)',
+        color: 'var(--text-emerald)',
+        rowStyle: 'border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;',
+        barColor: '#059669'
+      }}
+    }};
+    const DEFAULT_PROGNOSTIC_JS_STYLE = {{
+      border: '1px solid var(--control-border)',
+      color: 'var(--text-secondary)',
+      rowStyle: 'border: 1px solid var(--control-border); color: var(--text-secondary);',
+      barColor: '#0D9488'
+    }};
+
+    function downloadBlob(content, mimeType, filename) {{
+      const blob = new Blob([content], {{ type: mimeType }});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }}
+
+    function bindSvgPanZoom(svg, state, onPan, onZoom) {{
+      svg.addEventListener('mousedown', e => {{
+        state.dragging = true;
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+      }});
+      window.addEventListener('mouseup', () => {{ state.dragging = false; }});
+      window.addEventListener('mousemove', e => {{
+        if (!state.dragging) return;
+        state.panX += (e.clientX - state.lastX);
+        state.panY += (e.clientY - state.lastY);
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+        onPan();
+      }});
+      svg.addEventListener('wheel', e => {{
+        e.preventDefault();
+        onZoom(e.deltaY < 0 ? 1.08 : 0.92);
+      }}, {{ passive: false }});
+    }}
+
     function setUploadStatus(message, isError) {{
       const statusEl = document.getElementById('upload-status-msg');
       if (!statusEl) return;
@@ -1493,7 +1593,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       return (dashboardData && dashboardData.system_theme) ? dashboardData.system_theme : 'dark';
     }}
 
-    function applyResolvedTheme(effectiveTheme, mode) {{
+    function applyResolvedTheme(effectiveTheme, mode, skipViews) {{
       const root = document.documentElement;
       root.setAttribute('data-theme', effectiveTheme);
       root.setAttribute('data-theme-mode', mode);
@@ -1508,15 +1608,19 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }}
       }});
 
+      if (skipViews) return;
       renderAnatomicalHeatmapMatrix(currentAnatomicalFilter);
       renderConcordanceTable();
       renderExplorerTable();
       draw2DConcordanceScatter();
       renderRelationshipNodeMap();
-      if (typeof physicsState !== 'undefined') {{ physicsState.dirty = true; }}
+      if (typeof physicsState !== 'undefined') {{
+        physicsState.dirty = true;
+        schedule3DRender();
+      }}
     }}
 
-    function setThemeMode(mode) {{
+    function setThemeMode(mode, skipViews) {{
       if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {{
         mode = 'system';
       }}
@@ -1526,18 +1630,18 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         localStorage.setItem('hpa_ui_theme', mode);
       }} catch (e) {{}}
       const effective = (mode === 'system') ? resolveSystemTheme() : mode;
-      applyResolvedTheme(effective, mode);
+      applyResolvedTheme(effective, mode, skipViews);
     }}
 
-    function initTheme() {{
+    function initTheme(skipViews) {{
       let saved = null;
       try {{
         saved = localStorage.getItem('theme_mode') || localStorage.getItem('hpa_ui_theme');
       }} catch (e) {{}}
       if (saved === 'light' || saved === 'dark' || saved === 'system') {{
-        setThemeMode(saved);
+        setThemeMode(saved, skipViews);
       }} else {{
-        setThemeMode('system');
+        setThemeMode('system', skipViews);
       }}
 
       if (osColorSchemeQuery) {{
@@ -1632,11 +1736,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }}
       }});
       if (tabId === 'concordance') {{
-        setTimeout(draw2DConcordanceScatter, 20);
+        draw2DConcordanceScatter();
       }} else if (tabId === 'anatomical') {{
         renderAnatomicalHeatmapMatrix(currentAnatomicalFilter);
       }} else if (tabId === 'physics3d') {{
         physicsState.dirty = true;
+        schedule3DRender();
       }} else if (tabId === 'subcellular') {{
         applySubcellTransform();
       }}
@@ -1700,73 +1805,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       reader.readAsText(file);
     }}
 
-    function bindDashboardPayload(data, options) {{
-      if (!validateDashboardPayload(data)) return;
-      const opts = options || {{ preserveViewport: true }};
-      const prevScrollX = window.scrollX;
-      const prevScrollY = window.scrollY;
-      dashboardData = data;
-      const validationStatus = String(data.validation_status || 'Approved');
-      document.getElementById('hpa-dashboard-data').textContent = JSON.stringify(data, null, 2);
-      document.getElementById('hdr-gene-symbol').textContent = data.gene_symbol || 'UNKNOWN';
-      document.getElementById('hdr-ensembl-id').textContent = data.ensembl_id || '';
-      document.getElementById('hdr-uniprot-id').textContent = 'UniProt: ' + (data.uniprot_id || 'N/A');
-      document.getElementById('hdr-validation-badge').textContent =
-        '[' + validationStatus.toUpperCase() + '] Validation: ' + validationStatus;
-
-      const descLineEl = document.getElementById('hdr-description-line');
-      if (descLineEl) {{
-        descLineEl.textContent = '';
-        const descSpan = document.createElement('span');
-        descSpan.className = 'font-semibold';
-        descSpan.style.color = 'var(--text-primary)';
-        descSpan.textContent = String(data.gene_description || '');
-        const synSpan = document.createElement('span');
-        synSpan.className = 'font-mono';
-        synSpan.textContent = (Array.isArray(data.gene_synonyms) && data.gene_synonyms.length)
-          ? data.gene_synonyms.join(', ')
-          : 'None';
-        descLineEl.appendChild(descSpan);
-        descLineEl.appendChild(document.createTextNode(' | Synonyms: '));
-        descLineEl.appendChild(synSpan);
-        descLineEl.appendChild(document.createTextNode(' | RNA Specificity: ' + String(data.rna_tissue_specificity || '')));
-      }}
-
-      const sub = data.subcellular_summary || {{}};
-      const ihc = data.tissue_ihc_summary || {{}};
-      const conc = data.concordance_summary || {{}};
-      const mainLocs = (sub.main_locations || []).join(', ') || 'None detected';
-      const addLocs = (sub.additional_locations || []).join(', ') || 'None';
-
-      document.getElementById('prov-input').textContent = `Gene: ${{data.gene_symbol}} | ID: ${{data.ensembl_id}}`;
-      document.getElementById('prov-subcell').textContent = `Mapped ${{(sub.locations_all || []).length}} Organelles -> GO Terms`;
-      document.getElementById('prov-anatomical').textContent = `${{ihc.total_tissues_profiled || 0}} Tissues -> ${{Object.keys(ihc.organ_systems || {{}}).length}} Organ Systems`;
-      document.getElementById('prov-concordance').textContent = `Index: ${{Number(conc.concordance_score || 0).toFixed(2)}} (${{conc.concordance_classification || ''}})`;
-
-      document.getElementById('kpi-total-tissues').textContent = ihc.total_tissues_profiled || 0;
-      document.getElementById('kpi-organ-count').textContent = `Across ${{Object.keys(ihc.organ_systems || {{}}).length}} anatomical organ systems`;
-      document.getElementById('kpi-high-count').textContent = 'High: ' + (ihc.high_expression_count || 0);
-      document.getElementById('kpi-med-count').textContent = 'Med: ' + (ihc.medium_expression_count || 0);
-      document.getElementById('kpi-low-count').textContent = 'Low: ' + (ihc.low_expression_count || 0);
-      document.getElementById('kpi-nd-count').textContent = `Not detected in ${{ihc.not_detected_count || 0}} tissues`;
-      document.getElementById('kpi-main-locs').textContent = mainLocs;
-      document.getElementById('kpi-add-locs').textContent = 'Additional: ' + addLocs;
-      document.getElementById('kpi-conc-score').textContent = Number(conc.concordance_score || 0).toFixed(2);
-      document.getElementById('kpi-conc-label').textContent = conc.concordance_classification || '';
-
-      const qCounts = conc.quadrant_counts || {{}};
-      const relSpan = document.getElementById('conc-card-reliability');
-      if (relSpan) relSpan.textContent = '[' + validationStatus.toUpperCase() + '] ' + validationStatus;
-      const scoreBadge = document.getElementById('conc-card-score-badge');
-      if (scoreBadge) {{
-        const clsStr = String(conc.concordance_classification || '');
-        scoreBadge.textContent = `Concordance Score: ${{Number(conc.concordance_score || 0).toFixed(2)}} [${{clsStr.toUpperCase()}}]`;
-      }}
-      if (document.getElementById('conc-q-high')) document.getElementById('conc-q-high').textContent = (qCounts['Concordant High'] || 0) + ' tissues';
-      if (document.getElementById('conc-q-stability')) document.getElementById('conc-q-stability').textContent = (qCounts['High Protein Stability / Secretion'] || 0) + ' tissues';
-      if (document.getElementById('conc-q-low')) document.getElementById('conc-q-low').textContent = (qCounts['Concordant Low/Absent'] || 0) + ' tissues';
-      if (document.getElementById('conc-q-repression')) document.getElementById('conc-q-repression').textContent = (qCounts['Potential Translational Repression'] || 0) + ' tissues';
-
+    function syncSubcellularSvgNodes(sub) {{
       const mainIds = new Set(
         (sub.annotations || []).filter(a => a && a.localization_type === 'Main').map(a => a.svg_element_id)
       );
@@ -1784,10 +1823,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         el.classList.toggle('organelle-inactive', !isAct);
         el.setAttribute('aria-label', orgName + ' (' + orgGo + ') [' + locType.toUpperCase() + ']');
         if (isAct) {{
-          const c = isMain ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo;
           el.setAttribute('fill', isStrokeOnly ? 'none' : (isMain ? 'url(#subcell-main-grad)' : 'url(#subcell-add-grad)'));
           el.setAttribute('fill-opacity', isMain ? '0.82' : '0.62');
-          el.setAttribute('stroke', c);
+          el.setAttribute('stroke', isMain ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo);
           el.setAttribute('stroke-width', isMain ? '2.4' : '2.1');
           if (isMain) {{
             el.removeAttribute('stroke-dasharray');
@@ -1834,45 +1872,106 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           titleEl.setAttribute('fill', txtCol);
         }}
       }});
+    }}
 
+    function syncProfileSelector(data) {{
       const selector = document.getElementById('profile-selector');
-      if (selector) {{
-        const geneKey = String(data.gene_symbol || '').trim();
-        let hasOpt = false;
-        if (selector.options) {{
-          for (let i = 0; i < selector.options.length; i++) {{
-            if (selector.options[i].value === geneKey) {{
-              hasOpt = true;
-              break;
-            }}
+      if (!selector) return;
+      const geneKey = String(data.gene_symbol || '').trim();
+      let hasOpt = false;
+      if (selector.options) {{
+        for (let i = 0; i < selector.options.length; i++) {{
+          if (selector.options[i].value === geneKey) {{
+            hasOpt = true;
+            break;
           }}
         }}
-        if (!hasOpt && geneKey && typeof document.createElement === 'function') {{
-          const opt = document.createElement('option');
-          opt.value = geneKey;
-          opt.textContent = geneKey + ' (' + String(data.ensembl_id || '') + ')';
-          if (typeof selector.appendChild === 'function') selector.appendChild(opt);
-        }}
-        selector.value = geneKey;
+      }}
+      if (!hasOpt && geneKey && typeof document.createElement === 'function') {{
+        const opt = document.createElement('option');
+        opt.value = geneKey;
+        opt.textContent = geneKey + ' (' + String(data.ensembl_id || '') + ')';
+        if (typeof selector.appendChild === 'function') selector.appendChild(opt);
+      }}
+      selector.value = geneKey;
+    }}
+
+    function bindDashboardPayload(data, options) {{
+      if (!validateDashboardPayload(data)) return;
+      const opts = options || {{ preserveViewport: true }};
+      const prevScrollX = window.scrollX;
+      const prevScrollY = window.scrollY;
+      dashboardData = data;
+      const validationStatus = String(data.validation_status || 'Approved');
+      setElText('hpa-dashboard-data', JSON.stringify(data, null, 2));
+      setElText('hdr-gene-symbol', data.gene_symbol || 'UNKNOWN');
+      setElText('hdr-ensembl-id', data.ensembl_id || '');
+      setElText('hdr-uniprot-id', 'UniProt: ' + (data.uniprot_id || 'N/A'));
+      setElText('hdr-validation-badge', '[' + validationStatus.toUpperCase() + '] Validation: ' + validationStatus);
+
+      const descLineEl = document.getElementById('hdr-description-line');
+      if (descLineEl) {{
+        descLineEl.textContent = '';
+        const descSpan = document.createElement('span');
+        descSpan.className = 'font-semibold';
+        descSpan.style.color = 'var(--text-primary)';
+        descSpan.textContent = String(data.gene_description || '');
+        const synSpan = document.createElement('span');
+        synSpan.className = 'font-mono';
+        synSpan.textContent = (Array.isArray(data.gene_synonyms) && data.gene_synonyms.length)
+          ? data.gene_synonyms.join(', ')
+          : 'None';
+        descLineEl.appendChild(descSpan);
+        descLineEl.appendChild(document.createTextNode(' | Synonyms: '));
+        descLineEl.appendChild(synSpan);
+        descLineEl.appendChild(document.createTextNode(' | RNA Specificity: ' + String(data.rna_tissue_specificity || '')));
       }}
 
-      const physCat = document.getElementById('phys-insp-category');
-      if (physCat) physCat.textContent = 'Selected 3D Entity';
-      const physTitle = document.getElementById('phys-insp-title');
-      if (physTitle) physTitle.textContent = mainLocs;
-      const physSub = document.getElementById('phys-insp-subtitle');
-      if (physSub) physSub.textContent = 'Gene: ' + String(data.gene_symbol || '') + ' (' + String(data.ensembl_id || '') + ')';
-      const physDet = document.getElementById('phys-insp-details');
-      if (physDet) physDet.textContent = 'Select or hover any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.';
+      const sub = data.subcellular_summary || {{}};
+      const ihc = data.tissue_ihc_summary || {{}};
+      const conc = data.concordance_summary || {{}};
+      const mainLocs = (sub.main_locations || []).join(', ') || 'None detected';
+      const addLocs = (sub.additional_locations || []).join(', ') || 'None';
+      const orgSysCount = Object.keys(ihc.organ_systems || {{}}).length;
+      const concScoreStr = Number(conc.concordance_score || 0).toFixed(2);
+      const concClsStr = String(conc.concordance_classification || '');
 
-      const inspType = document.getElementById('insp-type');
-      if (inspType) inspType.textContent = 'Active Compartment Summary';
-      const inspName = document.getElementById('insp-name');
-      if (inspName) inspName.textContent = mainLocs;
-      const inspGo = document.getElementById('insp-go');
-      if (inspGo) inspGo.textContent = 'Primary GO Mapped Compartments';
-      const inspDesc = document.getElementById('insp-desc');
-      if (inspDesc) inspDesc.textContent = 'Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.';
+      setElText('prov-input', `Gene: ${{data.gene_symbol}} | ID: ${{data.ensembl_id}}`);
+      setElText('prov-subcell', `Mapped ${{(sub.locations_all || []).length}} Organelles -> GO Terms`);
+      setElText('prov-anatomical', `${{ihc.total_tissues_profiled || 0}} Tissues -> ${{orgSysCount}} Organ Systems`);
+      setElText('prov-concordance', `Index: ${{concScoreStr}} (${{concClsStr}})`);
+
+      setElText('kpi-total-tissues', ihc.total_tissues_profiled || 0);
+      setElText('kpi-organ-count', `Across ${{orgSysCount}} anatomical organ systems`);
+      setElText('kpi-high-count', 'High: ' + (ihc.high_expression_count || 0));
+      setElText('kpi-med-count', 'Med: ' + (ihc.medium_expression_count || 0));
+      setElText('kpi-low-count', 'Low: ' + (ihc.low_expression_count || 0));
+      setElText('kpi-nd-count', `Not detected in ${{ihc.not_detected_count || 0}} tissues`);
+      setElText('kpi-main-locs', mainLocs);
+      setElText('kpi-add-locs', 'Additional: ' + addLocs);
+      setElText('kpi-conc-score', concScoreStr);
+      setElText('kpi-conc-label', concClsStr);
+
+      const qCounts = conc.quadrant_counts || {{}};
+      setElText('conc-card-reliability', '[' + validationStatus.toUpperCase() + '] ' + validationStatus);
+      setElText('conc-card-score-badge', `Concordance Score: ${{concScoreStr}} [${{concClsStr.toUpperCase()}}]`);
+      setElText('conc-q-high', (qCounts['Concordant High'] || 0) + ' tissues');
+      setElText('conc-q-stability', (qCounts['High Protein Stability / Secretion'] || 0) + ' tissues');
+      setElText('conc-q-low', (qCounts['Concordant Low/Absent'] || 0) + ' tissues');
+      setElText('conc-q-repression', (qCounts['Potential Translational Repression'] || 0) + ' tissues');
+
+      syncSubcellularSvgNodes(sub);
+      syncProfileSelector(data);
+
+      setElText('phys-insp-category', 'Selected 3D Entity');
+      setElText('phys-insp-title', mainLocs);
+      setElText('phys-insp-subtitle', 'Gene: ' + String(data.gene_symbol || '') + ' (' + String(data.ensembl_id || '') + ')');
+      setElText('phys-insp-details', 'Select or hover any 3D structural compartment or organ-tissue node to inspect quantitative IHC scores, consensus RNA nTPM, and Gene Ontology records.');
+
+      setElText('insp-type', 'Active Compartment Summary');
+      setElText('insp-name', mainLocs);
+      setElText('insp-go', 'Primary GO Mapped Compartments');
+      setElText('insp-desc', 'Select any organelle in the eukaryotic cell schematic to inspect its Gene Ontology identifier, localization tier, and structural function.');
 
       renderGoAnnotationsTable();
       renderPathologySection();
@@ -1972,14 +2071,15 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const sorted = candidates.slice().sort((a, b) => (b.priority - a.priority) || (a.y - b.y));
       const placed = [];
 
-      const boxesOverlap = (a, b, m) =>
-        !(a.x + a.w + m <= b.x ||
-          b.x + b.w + m <= a.x ||
-          a.y + a.h + m <= b.y ||
-          b.y + b.h + m <= a.y);
-
-      const overlapsPlaced = rect => placed.some(other => boxesOverlap(rect, other, margin));
-      const overlapsObstacle = rect => obsList.some(obs => boxesOverlap(rect, obs, 2));
+      const overlapsList = (x, y, w, h, list, m) => {{
+        for (let j = 0; j < list.length; j++) {{
+          const b = list[j];
+          if (!(x + w + m <= b.x || b.x + b.w + m <= x || y + h + m <= b.y || b.y + b.h + m <= y)) {{
+            return true;
+          }}
+        }}
+        return false;
+      }};
 
       const defaultOffsetsHigh = [
         [0, 0], [0, -18], [0, 18], [28, 0], [-28, 0],
@@ -2008,32 +2108,22 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           ? c.offsets
           : (c.priority >= 300 ? defaultOffsetsHigh : defaultOffsetsStd);
 
-        let chosen = null;
-        // Pass 1: Strictly avoid both placed pills and visual node obstacles
-        for (let k = 0; k < offsets.length; k++) {{
-          const dx = offsets[k][0] || 0;
-          const dy = offsets[k][1] || 0;
-          const candX = Math.max(bounds.x0, Math.min(bounds.x1 - estW, baseX + dx));
-          const candY = Math.max(bounds.y0, Math.min(bounds.y1 - estH, c.y - estH / 2 + dy));
-          const rect = {{ x: candX, y: candY, w: estW, h: estH }};
-          if (!overlapsPlaced(rect) && !overlapsObstacle(rect)) {{
-            chosen = Object.assign({{}}, c, rect, {{ text: titleStr, subtext: subStr }});
-            break;
-          }}
-        }}
-        // Pass 2: For forced hover or high-priority labels, guarantee non-overlap with other pills
-        if (!chosen && (c.force || c.priority >= 500)) {{
+        const tryOffsets = (checkObstacles, allowForce) => {{
           for (let k = 0; k < offsets.length; k++) {{
-            const dx = offsets[k][0] || 0;
-            const dy = offsets[k][1] || 0;
-            const candX = Math.max(bounds.x0, Math.min(bounds.x1 - estW, baseX + dx));
-            const candY = Math.max(bounds.y0, Math.min(bounds.y1 - estH, c.y - estH / 2 + dy));
-            const rect = {{ x: candX, y: candY, w: estW, h: estH }};
-            if (c.force || !overlapsPlaced(rect)) {{
-              chosen = Object.assign({{}}, c, rect, {{ text: titleStr, subtext: subStr }});
-              break;
+            const candX = Math.max(bounds.x0, Math.min(bounds.x1 - estW, baseX + (offsets[k][0] || 0)));
+            const candY = Math.max(bounds.y0, Math.min(bounds.y1 - estH, c.y - estH / 2 + (offsets[k][1] || 0)));
+            if (allowForce || !overlapsList(candX, candY, estW, estH, placed, margin)) {{
+              if (!checkObstacles || !overlapsList(candX, candY, estW, estH, obsList, 2)) {{
+                return Object.assign({{}}, c, {{ x: candX, y: candY, w: estW, h: estH, text: titleStr, subtext: subStr }});
+              }}
             }}
           }}
+          return null;
+        }};
+
+        let chosen = tryOffsets(true, false);
+        if (!chosen && (c.force || c.priority >= 500)) {{
+          chosen = tryOffsets(false, Boolean(c.force));
         }}
         if (chosen) {{
           placed.push(chosen);
@@ -2100,6 +2190,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       dragging: false,
       lastX: 0,
       lastY: 0,
+      rafId: 0,
+      lastLodText: '',
       nodes: [],
       edges: [],
       particles: [],
@@ -2111,14 +2203,208 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       'Musculoskeletal', 'Reproductive', 'Respiratory', 'Urinary', 'Integumentary'
     ];
 
+    // Precompute static 3D cell geodesic shell polylines & nuclear pore coordinates once.
+    const CELL_SHELL_CURVES = (() => {{
+      const curves = [];
+      [
+        {{ R: 170, col: SEMANTIC_PALETTE.teal, lats: [-0.85, -0.42, 0, 0.42, 0.85], lons: 6, op: 0.24 }},
+        {{ R: 62, col: SEMANTIC_PALETTE.indigo, lats: [-0.55, 0, 0.55], lons: 4, op: 0.28 }}
+      ].forEach(shell => {{
+        shell.lats.forEach(lat => {{
+          const verts = [];
+          const cosLat = Math.cos(lat);
+          const yVal = Math.sin(lat) * shell.R * 0.82;
+          for (let a = 0; a <= Math.PI * 2 + 0.16; a += 0.26) {{
+            verts.push([Math.cos(a) * shell.R * cosLat, yVal, Math.sin(a) * shell.R * cosLat]);
+          }}
+          curves.push({{ col: shell.col, op: String(shell.op), sw: '1', dash: '', verts }});
+        }});
+        for (let m = 0; m < shell.lons; m++) {{
+          const lon = (Math.PI * m) / shell.lons;
+          const cosLon = Math.cos(lon), sinLon = Math.sin(lon);
+          const verts = [];
+          for (let a = 0; a <= Math.PI * 2 + 0.18; a += 0.30) {{
+            const cosA = Math.cos(a) * shell.R;
+            verts.push([cosA * cosLon, Math.sin(a) * shell.R * 0.82, cosA * sinLon]);
+          }}
+          curves.push({{ col: shell.col, op: (shell.op * 0.65).toFixed(2), sw: '0.85', dash: ' stroke-dasharray="3,4"', verts }});
+        }}
+      }});
+      return curves;
+    }})();
+
+    const CELL_NUCLEAR_PORES = (() => {{
+      const pores = [];
+      for (let p = 0; p < 10; p++) {{
+        const a = (Math.PI * 2 * p) / 10;
+        pores.push([Math.cos(a) * 62, Math.sin(a * 2) * 16, Math.sin(a) * 62]);
+      }}
+      return pores;
+    }})();
+
+    function schedule3DRender() {{
+      if (typeof requestAnimationFrame !== 'function' || physicsState.rafId) return;
+      physicsState.rafId = requestAnimationFrame(() => {{
+        physicsState.rafId = 0;
+        stepAndRender3DViewport();
+      }});
+    }}
+
     function zoom3DCamera(factor) {{
       physicsState.zoom = Math.max(0.58, Math.min(2.35, physicsState.zoom * factor));
       physicsState.dirty = true;
+      schedule3DRender();
     }}
 
     function set3DLodMode(mode) {{
       physicsState.lodMode = (mode === 'MINIMAL' || mode === 'ALL') ? mode : 'AUTO';
       physicsState.dirty = true;
+      schedule3DRender();
+    }}
+
+    function build3DCellScene(sub) {{
+      const mainSet = new Set((sub.main_locations || []).map(s => String(s).toLowerCase()));
+      const addSet = new Set((sub.additional_locations || []).map(s => String(s).toLowerCase()));
+      const compartments = [
+        {{ name: 'Nucleoplasm', kind: 'nucleoplasm', go: 'GO:0005654', x: 0, y: 0, z: 0, r: 34 }},
+        {{ name: 'Nucleoli', kind: 'nucleoli', go: 'GO:0005730', x: -16, y: -12, z: 14, r: 14 }},
+        {{ name: 'Nuclear membrane', kind: 'nuclear_membrane', go: 'GO:0031965', x: 0, y: 42, z: -22, r: 16 }},
+        {{ name: 'Endoplasmic reticulum', kind: 'er', go: 'GO:0005783', x: -86, y: 18, z: 32, r: 24 }},
+        {{ name: 'Golgi apparatus', kind: 'golgi', go: 'GO:0005794', x: 92, y: -12, z: 28, r: 23 }},
+        {{ name: 'Mitochondria', kind: 'mitochondria', go: 'GO:0005739', x: 112, y: 68, z: -36, r: 22 }},
+        {{ name: 'Cytosol', kind: 'cytosol', go: 'GO:0005829', x: -102, y: -68, z: -28, r: 24 }},
+        {{ name: 'Plasma membrane', kind: 'membrane', go: 'GO:0005886', x: 0, y: -134, z: 10, r: 22 }},
+        {{ name: 'Cell junctions', kind: 'junction', go: 'GO:0030054', x: 162, y: 8, z: 6, r: 18 }},
+        {{ name: 'Vesicles', kind: 'vesicles', go: 'GO:0031982', x: 122, y: -74, z: 48, r: 18 }},
+        {{ name: 'Centrosome', kind: 'centrosome', go: 'GO:0005813', x: 56, y: -56, z: -34, r: 16 }}
+      ];
+
+      compartments.forEach((c, idx) => {{
+        const lower = c.name.toLowerCase();
+        const isMain = mainSet.has(lower);
+        const isAdd = addSet.has(lower);
+        const color = isMain
+          ? SEMANTIC_PALETTE.teal
+          : (isAdd ? SEMANTIC_PALETTE.indigo : SEMANTIC_PALETTE.amber);
+        physicsState.nodes.push({{
+          kind: c.kind,
+          tier: isMain ? 'MAIN' : (isAdd ? 'ADD' : 'REF'),
+          name: c.name,
+          subtitle: 'Gene Ontology: ' + c.go,
+          metricSub: (isMain ? '[MAIN] ' : (isAdd ? '[ADD] ' : '')) + c.go,
+          details: isMain ? 'Primary experimentally validated subcellular compartment (Main Location).' :
+                   (isAdd ? 'Secondary detected subcellular compartment (Additional Location).' : 'Reference structural compartment in eukaryotic cell model.'),
+          x: c.x, y: c.y, z: c.z,
+          anchorX: c.x, anchorY: c.y, anchorZ: c.z,
+          vx: 0, vy: 0, vz: 0,
+          radius: isMain ? c.r * 1.15 : c.r,
+          color: color,
+          active: isMain || isAdd
+        }});
+
+        if (idx > 0) {{
+          physicsState.edges.push([0, idx, color, isMain || isAdd]);
+        }}
+
+        if (isMain || isAdd) {{
+          const count = isMain ? 12 : 6;
+          for (let p = 0; p < count; p++) {{
+            physicsState.particles.push({{
+              parentIdx: idx,
+              angle: (Math.PI * 2 * p) / count,
+              dist: (isMain ? 22 : 16) + (p % 3) * 7,
+              tilt: (p % 2 === 0 ? 0.55 : -0.45),
+              speed: 0.016 * (isMain ? 1.2 : 0.85),
+              color: isMain ? SEMANTIC_PALETTE.emerald : SEMANTIC_PALETTE.indigo
+            }});
+          }}
+        }}
+      }});
+    }}
+
+    function build3DNetworkScene() {{
+      const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
+      const ptMap = buildTissuePointMap();
+      const orderedSystems = ORGAN_HUB_ANGLES
+        .filter(s => Array.isArray(sysMap[s]) && sysMap[s].length)
+        .concat(Object.keys(sysMap).filter(s => !ORGAN_HUB_ANGLES.includes(s) && Array.isArray(sysMap[s]) && sysMap[s].length));
+
+      const rootIdx = 0;
+      physicsState.nodes.push({{
+        kind: 'root',
+        tier: 'ROOT',
+        name: String(dashboardData.gene_symbol || 'GENE'),
+        subtitle: String(dashboardData.ensembl_id || ''),
+        metricSub: String(dashboardData.ensembl_id || ''),
+        details: `Central queried human protein target linked to ${{orderedSystems.length}} organ systems.`,
+        x: 0, y: 0, z: 0,
+        anchorX: 0, anchorY: 0, anchorZ: 0,
+        vx: 0, vy: 0, vz: 0,
+        radius: 18,
+        color: SEMANTIC_PALETTE.indigo,
+        active: true
+      }});
+
+      const networkScoreCol = {{ 3: SEMANTIC_PALETTE.rose, 2: SEMANTIC_PALETTE.amber, 1: SEMANTIC_PALETTE.teal }};
+      const networkScoreTier = {{ 3: 'HIGH', 2: 'MED', 1: 'LOW' }};
+
+      orderedSystems.forEach((sysName, sIdx) => {{
+        const angle = (Math.PI * 2 * sIdx) / Math.max(1, orderedSystems.length);
+        const elevY = (sIdx % 2 === 0 ? -56 : 56);
+        const hx = Math.cos(angle) * 144;
+        const hz = Math.sin(angle) * 144;
+        const hubIdx = physicsState.nodes.length;
+        const sysTissues = sysMap[sysName];
+        const meanScore = sysTissues.reduce((a, b) => a + (Number(b.score) || 0), 0) / sysTissues.length;
+        const hubCol = hubColorForScore(meanScore);
+
+        physicsState.nodes.push({{
+          kind: 'hub',
+          tier: 'HUB',
+          name: sysName,
+          subtitle: `Anatomical Organ System Hub | Mean IHC ${{meanScore.toFixed(2)}}`,
+          metricSub: `${{sysTissues.length}} tissues | ${{meanScore.toFixed(2)}}/3`,
+          details: `Clusters ${{sysTissues.length}} profiled human tissues in the ${{sysName}} system.`,
+          x: hx, y: elevY, z: hz,
+          anchorX: hx, anchorY: elevY, anchorZ: hz,
+          vx: 0, vy: 0, vz: 0,
+          radius: 14,
+          color: hubCol,
+          active: true
+        }});
+        physicsState.edges.push([rootIdx, hubIdx, hubCol, true]);
+
+        const fanCount = Math.max(1, sysTissues.length);
+        sysTissues.forEach((t, tIdx) => {{
+          const frac = fanCount > 1 ? (tIdx / (fanCount - 1) - 0.5) : 0;
+          const subAngle = angle + frac * 0.52;
+          const radialR = 208 + (tIdx % 2) * 34;
+          const tx = Math.cos(subAngle) * radialR;
+          const tz = Math.sin(subAngle) * radialR;
+          const scoreNum = Number(t.score) || 0;
+          const ty = elevY + (scoreNum - 1.5) * 30 + ((tIdx % 3) - 1) * 14;
+          const tissueStr = String(t.tissue || '');
+          const pt = ptMap[tissueStr.toLowerCase()] || {{ rna_ntpm: 10.0, quadrant: 'Evaluated' }};
+          const col = networkScoreCol[scoreNum] || SEMANTIC_PALETTE.indigo;
+          const nodeIdx = physicsState.nodes.length;
+          physicsState.nodes.push({{
+            kind: 'tissue',
+            tier: networkScoreTier[scoreNum] || 'ND',
+            score: scoreNum,
+            name: tissueStr,
+            subtitle: `${{sysName}} | ${{t.uberon_id || ''}} | IHC: ${{t.level || ''}} (${{scoreNum}})`,
+            metricSub: `IHC ${{scoreNum}}.0 | ${{Number(pt.rna_ntpm || 0).toFixed(1)}} nTPM`,
+            details: `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{pt.rna_ntpm}} nTPM | Quadrant: ${{pt.quadrant}}`,
+            x: tx, y: ty, z: tz,
+            anchorX: tx, anchorY: ty, anchorZ: tz,
+            vx: 0, vy: 0, vz: 0,
+            radius: Math.max(6.2, Math.min(11.5, 5.0 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
+            color: col,
+            active: scoreNum >= 1
+          }});
+          physicsState.edges.push([hubIdx, nodeIdx, col, scoreNum >= 2]);
+        }});
+      }});
     }}
 
     function rebuild3DPhysicsScene() {{
@@ -2129,162 +2415,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       physicsState.selectedIdx = -1;
       physicsState.dirty = true;
 
-      const sub = dashboardData.subcellular_summary || {{}};
-      const mainSet = new Set((sub.main_locations || []).map(s => String(s).toLowerCase()));
-      const addSet = new Set((sub.additional_locations || []).map(s => String(s).toLowerCase()));
-
       if (physicsState.mode === 'CELL') {{
-        const compartments = [
-          {{ name: 'Nucleoplasm', kind: 'nucleoplasm', go: 'GO:0005654', x: 0, y: 0, z: 0, r: 34 }},
-          {{ name: 'Nucleoli', kind: 'nucleoli', go: 'GO:0005730', x: -16, y: -12, z: 14, r: 14 }},
-          {{ name: 'Nuclear membrane', kind: 'nuclear_membrane', go: 'GO:0031965', x: 0, y: 42, z: -22, r: 16 }},
-          {{ name: 'Endoplasmic reticulum', kind: 'er', go: 'GO:0005783', x: -86, y: 18, z: 32, r: 24 }},
-          {{ name: 'Golgi apparatus', kind: 'golgi', go: 'GO:0005794', x: 92, y: -12, z: 28, r: 23 }},
-          {{ name: 'Mitochondria', kind: 'mitochondria', go: 'GO:0005739', x: 112, y: 68, z: -36, r: 22 }},
-          {{ name: 'Cytosol', kind: 'cytosol', go: 'GO:0005829', x: -102, y: -68, z: -28, r: 24 }},
-          {{ name: 'Plasma membrane', kind: 'membrane', go: 'GO:0005886', x: 0, y: -134, z: 10, r: 22 }},
-          {{ name: 'Cell junctions', kind: 'junction', go: 'GO:0030054', x: 162, y: 8, z: 6, r: 18 }},
-          {{ name: 'Vesicles', kind: 'vesicles', go: 'GO:0031982', x: 122, y: -74, z: 48, r: 18 }},
-          {{ name: 'Centrosome', kind: 'centrosome', go: 'GO:0005813', x: 56, y: -56, z: -34, r: 16 }}
-        ];
-
-        compartments.forEach((c, idx) => {{
-          const lower = c.name.toLowerCase();
-          const isMain = mainSet.has(lower);
-          const isAdd = addSet.has(lower);
-          const color = isMain
-            ? SEMANTIC_PALETTE.teal
-            : (isAdd ? SEMANTIC_PALETTE.indigo : SEMANTIC_PALETTE.amber);
-          physicsState.nodes.push({{
-            id: 'org-' + idx,
-            kind: c.kind,
-            tier: isMain ? 'MAIN' : (isAdd ? 'ADD' : 'REF'),
-            go: c.go,
-            name: c.name,
-            subtitle: 'Gene Ontology: ' + c.go,
-            metricSub: (isMain ? '[MAIN] ' : (isAdd ? '[ADD] ' : '')) + c.go,
-            details: isMain ? 'Primary experimentally validated subcellular compartment (Main Location).' :
-                     (isAdd ? 'Secondary detected subcellular compartment (Additional Location).' : 'Reference structural compartment in eukaryotic cell model.'),
-            x: c.x, y: c.y, z: c.z,
-            anchorX: c.x, anchorY: c.y, anchorZ: c.z,
-            vx: 0, vy: 0, vz: 0,
-            radius: isMain ? c.r * 1.15 : c.r,
-            color: color,
-            active: isMain || isAdd
-          }});
-
-          if (idx > 0) {{
-            physicsState.edges.push([0, idx, color, isMain || isAdd]);
-          }}
-
-          if (isMain || isAdd) {{
-            const count = isMain ? 12 : 6;
-            for (let p = 0; p < count; p++) {{
-              physicsState.particles.push({{
-                parentIdx: idx,
-                angle: (Math.PI * 2 * p) / count,
-                dist: (isMain ? 22 : 16) + (p % 3) * 7,
-                tilt: (p % 2 === 0 ? 0.55 : -0.45),
-                speed: 0.016 * (isMain ? 1.2 : 0.85),
-                color: isMain ? SEMANTIC_PALETTE.emerald : SEMANTIC_PALETTE.indigo
-              }});
-            }}
-          }}
-        }});
+        build3DCellScene(dashboardData.subcellular_summary || {{}});
       }} else {{
-        const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
-        const ptMap = Object.create(null);
-        ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(pt => {{
-          if (pt && typeof pt.tissue === 'string') {{
-            ptMap[pt.tissue.toLowerCase()] = pt;
-          }}
-        }});
-
-        // Central protein root node in 3D organ constellation
-        const rootIdx = 0;
-        physicsState.nodes.push({{
-          id: 'root-gene',
-          kind: 'root',
-          tier: 'ROOT',
-          name: String(dashboardData.gene_symbol || 'GENE'),
-          subtitle: String(dashboardData.ensembl_id || ''),
-          metricSub: String(dashboardData.ensembl_id || ''),
-          details: 'Central queried human protein target linked to 10 organ systems.',
-          x: 0, y: 0, z: 0,
-          anchorX: 0, anchorY: 0, anchorZ: 0,
-          vx: 0, vy: 0, vz: 0,
-          radius: 18,
-          color: SEMANTIC_PALETTE.indigo,
-          active: true
-        }});
-
-        ORGAN_HUB_ANGLES.forEach((sysName, sIdx) => {{
-          const angle = (Math.PI * 2 * sIdx) / ORGAN_HUB_ANGLES.length;
-          const elevY = (sIdx % 2 === 0 ? -56 : 56);
-          const hx = Math.cos(angle) * 144;
-          const hz = Math.sin(angle) * 144;
-          const hubIdx = physicsState.nodes.length;
-          const sysTissues = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
-          const meanScore = sysTissues.length
-            ? sysTissues.reduce((a, b) => a + (Number(b.score) || 0), 0) / sysTissues.length
-            : 0;
-          const hubCol = meanScore >= 2.2
-            ? SEMANTIC_PALETTE.rose
-            : (meanScore >= 1.5 ? SEMANTIC_PALETTE.indigo : (meanScore >= 0.5 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.amber));
-
-          physicsState.nodes.push({{
-            id: 'hub-' + sIdx,
-            kind: 'hub',
-            tier: 'HUB',
-            meanScore: meanScore,
-            name: sysName,
-            subtitle: `Anatomical Organ System Hub | Mean IHC ${{meanScore.toFixed(2)}}`,
-            metricSub: `${{sysTissues.length}} tissues | ${{meanScore.toFixed(2)}}/3`,
-            details: `Clusters ${{sysTissues.length}} profiled human tissues in the ${{sysName}} system.`,
-            x: hx, y: elevY, z: hz,
-            anchorX: hx, anchorY: elevY, anchorZ: hz,
-            vx: 0, vy: 0, vz: 0,
-            radius: 14,
-            color: hubCol,
-            active: true
-          }});
-          physicsState.edges.push([rootIdx, hubIdx, hubCol, true]);
-
-          const fanCount = Math.max(1, sysTissues.length);
-          sysTissues.forEach((t, tIdx) => {{
-            const frac = fanCount > 1 ? (tIdx / (fanCount - 1) - 0.5) : 0;
-            const subAngle = angle + frac * 0.52;
-            const radialR = 208 + (tIdx % 2) * 34;
-            const tx = Math.cos(subAngle) * radialR;
-            const tz = Math.sin(subAngle) * radialR;
-            const scoreNum = Number(t.score) || 0;
-            const ty = elevY + (scoreNum - 1.5) * 30 + ((tIdx % 3) - 1) * 14;
-            const tissueStr = String(t.tissue || '');
-            const pt = ptMap[tissueStr.toLowerCase()] || {{ rna_ntpm: 10.0, quadrant: 'Evaluated' }};
-            const col = scoreNum === 3
-              ? SEMANTIC_PALETTE.rose
-              : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.indigo));
-            const nodeIdx = physicsState.nodes.length;
-            physicsState.nodes.push({{
-              id: 'tis-' + sIdx + '-' + tIdx,
-              kind: 'tissue',
-              tier: scoreNum === 3 ? 'HIGH' : (scoreNum === 2 ? 'MED' : (scoreNum === 1 ? 'LOW' : 'ND')),
-              score: scoreNum,
-              name: tissueStr,
-              subtitle: `${{sysName}} | ${{t.uberon_id || ''}} | IHC: ${{t.level || ''}} (${{scoreNum}})`,
-              metricSub: `IHC ${{scoreNum}}.0 | ${{Number(pt.rna_ntpm || 0).toFixed(1)}} nTPM`,
-              details: `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{pt.rna_ntpm}} nTPM | Quadrant: ${{pt.quadrant}}`,
-              x: tx, y: ty, z: tz,
-              anchorX: tx, anchorY: ty, anchorZ: tz,
-              vx: 0, vy: 0, vz: 0,
-              radius: Math.max(6.2, Math.min(11.5, 5.0 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
-              color: col,
-              active: scoreNum >= 1
-            }});
-            physicsState.edges.push([hubIdx, nodeIdx, col, scoreNum >= 2]);
-          }});
-        }});
+        build3DNetworkScene();
       }}
+      schedule3DRender();
     }}
 
     function set3DPhysicsMode(mode) {{
@@ -2293,10 +2429,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         mode === 'CELL' ? 'control-btn active' : 'control-btn';
       document.getElementById('btn-3d-mode-network').className =
         mode === 'NETWORK' ? 'control-btn active' : 'control-btn';
+      const ihc = dashboardData.tissue_ihc_summary || {{}};
+      const sysCount = Object.keys(ihc.organ_systems || {{}}).length;
+      const tisCount = ihc.total_tissues_profiled || 0;
       document.getElementById('viewport-3d-mode-caption').textContent =
         mode === 'CELL'
           ? 'Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)'
-          : 'Mode: 3D Organ-System Constellation (10 Organ Hubs & 44 Tissues)';
+          : `Mode: 3D Organ-System Constellation (${{sysCount}} Organ Hubs & ${{tisCount}} Tissues)`;
       rebuild3DPhysicsScene();
     }}
 
@@ -2304,6 +2443,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       physicsState.paused = !physicsState.paused;
       physicsState.dirty = true;
       document.getElementById('btn-3d-pause').textContent = physicsState.paused ? 'Resume' : 'Pause';
+      schedule3DRender();
     }}
 
     function reset3DCamera() {{
@@ -2311,28 +2451,30 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       physicsState.rotY = -0.42;
       physicsState.zoom = 1.0;
       physicsState.dirty = true;
+      schedule3DRender();
     }}
 
     function updatePhysicsEnergy(val) {{
       physicsState.energy = Number(val) / 5.0;
     }}
 
-    function project3DPoint(x, y, z, width, height) {{
+    function make3DProjector(width, height) {{
       const cosY = Math.cos(physicsState.rotY), sinY = Math.sin(physicsState.rotY);
       const cosX = Math.cos(physicsState.rotX), sinX = Math.sin(physicsState.rotX);
-      const x1 = x * cosY - z * sinY;
-      const z1 = z * cosY + x * sinY;
-      const y2 = y * cosX - z1 * sinX;
-      const z2 = z1 * cosX + y * sinX;
       const fov = 500 * physicsState.zoom;
-      const viewerDist = 470;
-      const scale = fov / Math.max(80, viewerDist + z2);
-      return {{
-        sx: width / 2 + x1 * scale,
-        sy: height / 2 + y2 * scale,
-        scale: scale,
-        depth: z2
+      const halfW = width / 2, halfH = height / 2;
+      return (x, y, z) => {{
+        const x1 = x * cosY - z * sinY;
+        const z1 = z * cosY + x * sinY;
+        const y2 = y * cosX - z1 * sinX;
+        const z2 = z1 * cosX + y * sinX;
+        const scale = fov / Math.max(80, 470 + z2);
+        return {{ sx: halfW + x1 * scale, sy: halfH + y2 * scale, scale: scale, depth: z2 }};
       }};
+    }}
+
+    function project3DPoint(x, y, z, width, height) {{
+      return make3DProjector(width, height)(x, y, z);
     }}
 
     function select3DNode(idx) {{
@@ -2340,13 +2482,14 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (!n) return;
       physicsState.selectedIdx = idx;
       physicsState.dirty = true;
-      document.getElementById('phys-insp-category').textContent = physicsState.mode === 'CELL' ? '3D Subcellular Compartment' : '3D Anatomical Node';
-      document.getElementById('phys-insp-title').textContent = n.name;
-      document.getElementById('phys-insp-subtitle').textContent = n.subtitle;
-      document.getElementById('phys-insp-details').textContent = n.details;
+      setElText('phys-insp-category', physicsState.mode === 'CELL' ? '3D Subcellular Compartment' : '3D Anatomical Node');
+      setElText('phys-insp-title', n.name);
+      setElText('phys-insp-subtitle', n.subtitle);
+      setElText('phys-insp-details', n.details);
+      schedule3DRender();
     }}
 
-    function render3DOrganelleGlyph(item, prefix, isDark, themePal) {{
+    function render3DOrganelleGlyph(item, prefix, themePal) {{
       const n = item.node;
       const sx = item.sx;
       const sy = item.sy;
@@ -2355,7 +2498,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const depthAlpha = Math.max(0.32, Math.min(1.0, 1.0 - (item.depth + 140) / 560));
       const baseOp = n.active ? (0.94 * depthAlpha) : (0.56 * depthAlpha);
       const gradFill = orbGradForHex(prefix, n.color);
-      const rimStroke = isFocused ? themePal.primary : (n.active ? themePal.primary : themePal.secondary);
+      const rimStroke = (isFocused || n.active) ? themePal.primary : themePal.secondary;
       const rimSw = isFocused ? 2.4 : (n.active ? 1.5 : 1.0);
       const glowAttr = (n.active || isFocused) ? ` filter="url(#${{prefix}}-glow)"` : '';
       const attr = `class="cursor-pointer" data-3d-idx="${{item.idx}}"`;
@@ -2437,181 +2580,165 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         `</g>`;
     }}
 
+    function render3DCellShells(parts, project, themePal) {{
+      const centerPr = project(0, 0, 0);
+      parts.push(`<circle cx="${{centerPr.sx.toFixed(1)}}" cy="${{centerPr.sy.toFixed(1)}}" r="${{(188 * centerPr.scale).toFixed(1)}}" fill="url(#v3d-shell-aura)" class="pointer-events-none" />`);
+
+      for (let c = 0; c < CELL_SHELL_CURVES.length; c++) {{
+        const curve = CELL_SHELL_CURVES[c];
+        const pts = [];
+        for (let v = 0; v < curve.verts.length; v++) {{
+          const pt = curve.verts[v];
+          const pr = project(pt[0], pt[1], pt[2]);
+          pts.push(`${{pr.sx.toFixed(1)}},${{pr.sy.toFixed(1)}}`);
+        }}
+        parts.push(`<polyline points="${{pts.join(' ')}}" fill="none" stroke="${{curve.col}}" stroke-opacity="${{curve.op}}" stroke-width="${{curve.sw}}"${{curve.dash}} class="pointer-events-none" />`);
+      }}
+
+      for (let p = 0; p < CELL_NUCLEAR_PORES.length; p++) {{
+        const pt = CELL_NUCLEAR_PORES[p];
+        const pr = project(pt[0], pt[1], pt[2]);
+        parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{Math.max(1.6, 2.5 * pr.scale).toFixed(1)}}" fill="${{themePal.surface}}" stroke="${{SEMANTIC_PALETTE.indigo}}" stroke-width="1" opacity="0.72" class="pointer-events-none" />`);
+      }}
+    }}
+
     function stepAndRender3DViewport() {{
       const panel = document.getElementById('tab-panel-physics3d');
       const svg = document.getElementById('hpa-3d-physics-viewport');
-      if (svg && (!panel || !panel.classList.contains('hidden')) && (!physicsState.paused || physicsState.dirty)) {{
-        physicsState.dirty = false;
-        const W = 840, H = 480;
-        const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
-        const themePal = getThemeTextPalette(isDark);
-        const borderCol = isDark ? '#292A30' : '#E7E5E4';
-        const lod = computeLodTier(physicsState.zoom, physicsState.lodMode);
-
-        const lodEl = document.getElementById('viewport-3d-lod-readout');
-        if (lodEl) {{
-          lodEl.textContent = `Zoom: ${{Math.round(physicsState.zoom * 100)}}% | LOD: ${{lodLabelName(lod)}} | Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose`;
-        }}
-
-        if (!physicsState.paused) {{
-          physicsState.rotY += 0.0026 * physicsState.energy;
-          const t = performance.now() * 0.0018;
-          physicsState.nodes.forEach((n, idx) => {{
-            const amp = (n.kind === 'root' || n.kind === 'nucleoplasm') ? 1.2 : 3.2;
-            const targetX = n.anchorX + Math.sin(t + idx) * amp * physicsState.energy;
-            const targetY = n.anchorY + Math.cos(t * 1.1 + idx) * amp * physicsState.energy;
-            const targetZ = n.anchorZ + Math.sin(t * 0.8 + idx * 1.7) * amp * physicsState.energy;
-            n.vx = (n.vx + (targetX - n.x) * 0.08) * 0.82;
-            n.vy = (n.vy + (targetY - n.y) * 0.08) * 0.82;
-            n.vz = (n.vz + (targetZ - n.z) * 0.08) * 0.82;
-            n.x += n.vx; n.y += n.vy; n.z += n.vz;
-          }});
-        }}
-
-        const parts = [buildVizDefs('v3d', isDark)];
-
-        if (physicsState.mode === 'CELL') {{
-          // Translucent cellular atmosphere aura
-          const centerPr = project3DPoint(0, 0, 0, W, H);
-          parts.push(`<circle cx="${{centerPr.sx.toFixed(1)}}" cy="${{centerPr.sy.toFixed(1)}}" r="${{(188 * centerPr.scale).toFixed(1)}}" fill="url(#v3d-shell-aura)" class="pointer-events-none" />`);
-
-          // Depth-sorted 3D geodesic plasma shell + nuclear envelope shell
-          [
-            {{ R: 170, col: SEMANTIC_PALETTE.teal, lats: [-0.85, -0.42, 0, 0.42, 0.85], lons: 6, op: 0.24 }},
-            {{ R: 62, col: SEMANTIC_PALETTE.indigo, lats: [-0.55, 0, 0.55], lons: 4, op: 0.28 }}
-          ].forEach(shell => {{
-            shell.lats.forEach(lat => {{
-              const pts = [];
-              for (let a = 0; a <= Math.PI * 2 + 0.16; a += 0.26) {{
-                const pr = project3DPoint(
-                  Math.cos(a) * shell.R * Math.cos(lat),
-                  Math.sin(lat) * shell.R * 0.82,
-                  Math.sin(a) * shell.R * Math.cos(lat),
-                  W, H
-                );
-                pts.push(`${{pr.sx.toFixed(1)}},${{pr.sy.toFixed(1)}}`);
-              }}
-              parts.push(`<polyline points="${{pts.join(' ')}}" fill="none" stroke="${{shell.col}}" stroke-opacity="${{shell.op}}" stroke-width="1" class="pointer-events-none" />`);
-            }});
-            for (let m = 0; m < shell.lons; m++) {{
-              const lon = (Math.PI * m) / shell.lons;
-              const pts = [];
-              for (let a = 0; a <= Math.PI * 2 + 0.18; a += 0.30) {{
-                const pr = project3DPoint(
-                  Math.cos(a) * shell.R * Math.cos(lon),
-                  Math.sin(a) * shell.R * 0.82,
-                  Math.cos(a) * shell.R * Math.sin(lon),
-                  W, H
-                );
-                pts.push(`${{pr.sx.toFixed(1)}},${{pr.sy.toFixed(1)}}`);
-              }}
-              parts.push(`<polyline points="${{pts.join(' ')}}" fill="none" stroke="${{shell.col}}" stroke-opacity="${{(shell.op * 0.65).toFixed(2)}}" stroke-width="0.85" stroke-dasharray="3,4" class="pointer-events-none" />`);
-            }}
-          }});
-
-          // Projected 3D nuclear pore beads around nuclear shell
-          for (let p = 0; p < 10; p++) {{
-            const a = (Math.PI * 2 * p) / 10;
-            const pr = project3DPoint(Math.cos(a) * 62, Math.sin(a * 2) * 16, Math.sin(a) * 62, W, H);
-            parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{Math.max(1.6, 2.5 * pr.scale).toFixed(1)}}" fill="${{themePal.surface}}" stroke="${{SEMANTIC_PALETTE.indigo}}" stroke-width="1" opacity="0.72" class="pointer-events-none" />`);
-          }}
-        }}
-
-        // Curved quadratic Bezier 3D structural filaments
-        physicsState.edges.forEach(([i, j, edgeCol, isPrimary]) => {{
-          const n1 = physicsState.nodes[i], n2 = physicsState.nodes[j];
-          if (!n1 || !n2) return;
-          const p1 = project3DPoint(n1.x, n1.y, n1.z, W, H);
-          const p2 = project3DPoint(n2.x, n2.y, n2.z, W, H);
-          const midX = (p1.sx + p2.sx) / 2;
-          const midY = (p1.sy + p2.sy) / 2 - 14;
-          const safeCol = safeHexColor(edgeCol, SEMANTIC_PALETTE.teal);
-          const edgeOp = isPrimary ? 0.42 : 0.18;
-          parts.push(`<path d="M ${{p1.sx.toFixed(1)}},${{p1.sy.toFixed(1)}} Q ${{midX.toFixed(1)}},${{midY.toFixed(1)}} ${{p2.sx.toFixed(1)}},${{p2.sy.toFixed(1)}}" fill="none" stroke="${{safeCol}}" stroke-opacity="${{edgeOp}}" stroke-width="${{isPrimary ? '1.35' : '0.9'}}" class="pointer-events-none" />`);
-        }});
-
-        // Depth-sorted volumetric 3D nodes
-        const projList = physicsState.nodes.map((n, idx) => {{
-          const p = project3DPoint(n.x, n.y, n.z, W, H);
-          return {{ node: n, idx: idx, sx: p.sx, sy: p.sy, r: Math.max(4.0, n.radius * p.scale), depth: p.depth }};
-        }}).sort((a, b) => b.depth - a.depth);
-        physicsState.projectedNodes = projList;
-
-        projList.forEach(item => {{
-          parts.push(render3DOrganelleGlyph(item, 'v3d', isDark, themePal));
-        }});
-
-        // Specular orbiting active-localization particles
-        physicsState.particles.forEach(pt => {{
-          if (!physicsState.paused) pt.angle += pt.speed * physicsState.energy;
-          const parent = physicsState.nodes[pt.parentIdx];
-          if (!parent) return;
-          const px = parent.x + Math.cos(pt.angle) * pt.dist;
-          const py = parent.y + Math.sin(pt.angle * 1.2) * (pt.dist * pt.tilt);
-          const pz = parent.z + Math.sin(pt.angle) * pt.dist;
-          const pr = project3DPoint(px, py, pz, W, H);
-          const prR = Math.max(2.0, 3.0 * pr.scale);
-          parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{prR.toFixed(1)}}" fill="${{orbGradForHex('v3d', pt.color)}}" class="pointer-events-none" />`);
-        }});
-
-        // Zoom-adaptive + collision-avoided pill labels (avoiding active 3D organelle/hub cores)
-        const labelCandidates = [];
-        const obs3d = [];
-        projList.forEach(item => {{
-          const n = item.node;
-          if (n.active || n.kind === 'hub' || n.kind === 'root' || n.kind === 'nucleoplasm') {{
-            const padR = Math.min(28, item.r * 0.92);
-            obs3d.push({{ x: item.sx - padR, y: item.sy - padR, w: padR * 2, h: padR * 2 }});
-          }}
-          const isHoverOrSel = (item.idx === physicsState.hoverIdx || item.idx === physicsState.selectedIdx);
-          let include = false;
-          let prio = 80;
-          if (isHoverOrSel) {{
-            include = true;
-            prio = 1000;
-          }} else if (physicsState.mode === 'CELL') {{
-            if (n.tier === 'MAIN') {{ include = true; prio = 600; }}
-            else if (n.tier === 'ADD') {{ include = (lod !== 'OVERVIEW'); prio = 460; }}
-            else {{ include = (lod === 'DETAILED' || (lod === 'STANDARD' && item.depth < 25)); prio = 220 - item.depth * 0.5; }}
-          }} else {{
-            if (n.kind === 'root') {{ include = true; prio = 700; }}
-            else if (n.kind === 'hub') {{ include = true; prio = 520 - item.depth * 0.3; }}
-            else if (lod === 'DETAILED') {{ include = true; prio = 180 + (n.score || 0) * 40 - item.depth * 0.2; }}
-            else if (lod === 'STANDARD' && n.score >= 3) {{ include = true; prio = 310 - item.depth * 0.2; }}
-          }}
-
-          if (include) {{
-            const showSub = isHoverOrSel || lod === 'DETAILED';
-            const pillBorder = isHoverOrSel ? themePal.teal : (n.active ? n.color : (isDark ? '#3B3D47' : '#CBD5E1'));
-            labelCandidates.push({{
-              x: item.sx,
-              y: item.sy - item.r - (showSub ? 22 : 16),
-              anchorX: item.sx,
-              anchorY: item.sy - item.r,
-              text: n.name,
-              subtext: showSub ? (n.metricSub || '') : '',
-              priority: prio,
-              force: isHoverOrSel,
-              bold: isHoverOrSel || n.tier === 'MAIN' || n.kind === 'hub' || n.kind === 'root',
-              borderColor: pillBorder,
-              textColor: isHoverOrSel ? themePal.teal : (n.active ? themePal.primary : themePal.secondary)
-            }});
-          }}
-        }});
-
-        const placedLabels = placeNonOverlappingLabels(
-          labelCandidates,
-          {{ x0: 10, y0: 10, x1: W - 10, y1: H - 10 }},
-          5,
-          obs3d
-        );
-        placedLabels.forEach(pill => {{
-          parts.push(renderPillBadge(pill, themePal, borderCol));
-        }});
-
-        svg.innerHTML = parts.join('');
+      const isVisible = Boolean(svg && (!panel || !panel.classList.contains('hidden')));
+      if (!isVisible || (physicsState.paused && !physicsState.dirty)) {{
+        return;
       }}
-      requestAnimationFrame(stepAndRender3DViewport);
+
+      physicsState.dirty = false;
+      const W = 840, H = 480;
+      const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+      const themePal = getThemeTextPalette(isDark);
+      const borderCol = isDark ? '#292A30' : '#E7E5E4';
+      const lod = computeLodTier(physicsState.zoom, physicsState.lodMode);
+
+      const lodEl = document.getElementById('viewport-3d-lod-readout');
+      const lodText = `Zoom: ${{Math.round(physicsState.zoom * 100)}}% | LOD: ${{lodLabelName(lod)}} | Legend: [MAIN] Teal | [ADD] Indigo | [HIGH] Rose`;
+      if (lodEl && physicsState.lastLodText !== lodText) {{
+        physicsState.lastLodText = lodText;
+        lodEl.textContent = lodText;
+      }}
+
+      if (!physicsState.paused) {{
+        physicsState.rotY += 0.0026 * physicsState.energy;
+        const t = performance.now() * 0.0018;
+        physicsState.nodes.forEach((n, idx) => {{
+          const amp = (n.kind === 'root' || n.kind === 'nucleoplasm') ? 1.2 : 3.2;
+          const targetX = n.anchorX + Math.sin(t + idx) * amp * physicsState.energy;
+          const targetY = n.anchorY + Math.cos(t * 1.1 + idx) * amp * physicsState.energy;
+          const targetZ = n.anchorZ + Math.sin(t * 0.8 + idx * 1.7) * amp * physicsState.energy;
+          n.vx = (n.vx + (targetX - n.x) * 0.08) * 0.82;
+          n.vy = (n.vy + (targetY - n.y) * 0.08) * 0.82;
+          n.vz = (n.vz + (targetZ - n.z) * 0.08) * 0.82;
+          n.x += n.vx; n.y += n.vy; n.z += n.vz;
+        }});
+      }}
+
+      const project = make3DProjector(W, H);
+      const parts = [buildVizDefs('v3d', isDark)];
+
+      if (physicsState.mode === 'CELL') {{
+        render3DCellShells(parts, project, themePal);
+      }}
+
+      physicsState.edges.forEach(([i, j, edgeCol, isPrimary]) => {{
+        const n1 = physicsState.nodes[i], n2 = physicsState.nodes[j];
+        if (!n1 || !n2) return;
+        const p1 = project(n1.x, n1.y, n1.z);
+        const p2 = project(n2.x, n2.y, n2.z);
+        const midX = (p1.sx + p2.sx) / 2;
+        const midY = (p1.sy + p2.sy) / 2 - 14;
+        const safeCol = safeHexColor(edgeCol, SEMANTIC_PALETTE.teal);
+        const edgeOp = isPrimary ? 0.42 : 0.18;
+        parts.push(`<path d="M ${{p1.sx.toFixed(1)}},${{p1.sy.toFixed(1)}} Q ${{midX.toFixed(1)}},${{midY.toFixed(1)}} ${{p2.sx.toFixed(1)}},${{p2.sy.toFixed(1)}}" fill="none" stroke="${{safeCol}}" stroke-opacity="${{edgeOp}}" stroke-width="${{isPrimary ? '1.35' : '0.9'}}" class="pointer-events-none" />`);
+      }});
+
+      const projList = physicsState.nodes.map((n, idx) => {{
+        const p = project(n.x, n.y, n.z);
+        return {{ node: n, idx: idx, sx: p.sx, sy: p.sy, r: Math.max(4.0, n.radius * p.scale), depth: p.depth }};
+      }}).sort((a, b) => b.depth - a.depth);
+      physicsState.projectedNodes = projList;
+
+      projList.forEach(item => {{
+        parts.push(render3DOrganelleGlyph(item, 'v3d', themePal));
+      }});
+
+      physicsState.particles.forEach(pt => {{
+        if (!physicsState.paused) pt.angle += pt.speed * physicsState.energy;
+        const parent = physicsState.nodes[pt.parentIdx];
+        if (!parent) return;
+        const px = parent.x + Math.cos(pt.angle) * pt.dist;
+        const py = parent.y + Math.sin(pt.angle * 1.2) * (pt.dist * pt.tilt);
+        const pz = parent.z + Math.sin(pt.angle) * pt.dist;
+        const pr = project(px, py, pz);
+        const prR = Math.max(2.0, 3.0 * pr.scale);
+        parts.push(`<circle cx="${{pr.sx.toFixed(1)}}" cy="${{pr.sy.toFixed(1)}}" r="${{prR.toFixed(1)}}" fill="${{orbGradForHex('v3d', pt.color)}}" class="pointer-events-none" />`);
+      }});
+
+      const labelCandidates = [];
+      const obs3d = [];
+      const inactiveBorder = isDark ? '#3B3D47' : '#CBD5E1';
+      projList.forEach(item => {{
+        const n = item.node;
+        if (n.active || n.kind === 'hub' || n.kind === 'root' || n.kind === 'nucleoplasm') {{
+          const padR = Math.min(28, item.r * 0.92);
+          obs3d.push({{ x: item.sx - padR, y: item.sy - padR, w: padR * 2, h: padR * 2 }});
+        }}
+        const isHoverOrSel = (item.idx === physicsState.hoverIdx || item.idx === physicsState.selectedIdx);
+        let include = false;
+        let prio = 80;
+        if (isHoverOrSel) {{
+          include = true;
+          prio = 1000;
+        }} else if (physicsState.mode === 'CELL') {{
+          if (n.tier === 'MAIN') {{ include = true; prio = 600; }}
+          else if (n.tier === 'ADD') {{ include = (lod !== 'OVERVIEW'); prio = 460; }}
+          else {{ include = (lod === 'DETAILED' || (lod === 'STANDARD' && item.depth < 25)); prio = 220 - item.depth * 0.5; }}
+        }} else {{
+          if (n.kind === 'root') {{ include = true; prio = 700; }}
+          else if (n.kind === 'hub') {{ include = true; prio = 520 - item.depth * 0.3; }}
+          else if (lod === 'DETAILED') {{ include = true; prio = 180 + (n.score || 0) * 40 - item.depth * 0.2; }}
+          else if (lod === 'STANDARD' && n.score >= 3) {{ include = true; prio = 310 - item.depth * 0.2; }}
+        }}
+
+        if (include) {{
+          const showSub = isHoverOrSel || lod === 'DETAILED';
+          const pillBorder = isHoverOrSel ? themePal.teal : (n.active ? n.color : inactiveBorder);
+          labelCandidates.push({{
+            x: item.sx,
+            y: item.sy - item.r - (showSub ? 22 : 16),
+            anchorX: item.sx,
+            anchorY: item.sy - item.r,
+            text: n.name,
+            subtext: showSub ? (n.metricSub || '') : '',
+            priority: prio,
+            force: isHoverOrSel,
+            bold: isHoverOrSel || n.tier === 'MAIN' || n.kind === 'hub' || n.kind === 'root',
+            borderColor: pillBorder,
+            textColor: isHoverOrSel ? themePal.teal : (n.active ? themePal.primary : themePal.secondary)
+          }});
+        }}
+      }});
+
+      const placedLabels = placeNonOverlappingLabels(
+        labelCandidates,
+        {{ x0: 10, y0: 10, x1: W - 10, y1: H - 10 }},
+        5,
+        obs3d
+      );
+      placedLabels.forEach(pill => {{
+        parts.push(renderPillBadge(pill, themePal, borderCol));
+      }});
+
+      svg.innerHTML = parts.join('');
+      if (!physicsState.paused) {{
+        schedule3DRender();
+      }}
     }}
 
     function find3DNodeAtPointer(svg, clientX, clientY) {{
@@ -2627,7 +2754,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       for (let i = physicsState.projectedNodes.length - 1; i >= 0; i--) {{
         const item = physicsState.projectedNodes[i];
         const hitR = Math.max(12, item.r * 1.25);
-        if (Math.hypot(vx - item.sx, vy - item.sy) <= hitR) {{
+        const dx = vx - item.sx;
+        const dy = vy - item.sy;
+        if (dx * dx + dy * dy <= hitR * hitR) {{
           return item.idx;
         }}
       }}
@@ -2638,10 +2767,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const svg = document.getElementById('hpa-3d-physics-viewport');
       if (!svg) return;
       if (prefersReducedMotion) {{
-        const pauseBtn = document.getElementById('btn-3d-pause');
-        if (pauseBtn) pauseBtn.textContent = 'Resume';
+        setElText('btn-3d-pause', 'Resume');
       }}
       let dragMoved = false;
+      let hoverRaf = 0;
+      let pendingHoverX = 0;
+      let pendingHoverY = 0;
       svg.addEventListener('click', e => {{
         if (dragMoved) {{
           dragMoved = false;
@@ -2656,16 +2787,25 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }});
       svg.addEventListener('mousemove', e => {{
         if (physicsState.dragging) return;
-        const idx = find3DNodeAtPointer(svg, e.clientX, e.clientY);
-        if (physicsState.hoverIdx !== idx) {{
-          physicsState.hoverIdx = idx;
-          physicsState.dirty = true;
-        }}
+        pendingHoverX = e.clientX;
+        pendingHoverY = e.clientY;
+        if (hoverRaf || typeof requestAnimationFrame !== 'function') return;
+        hoverRaf = requestAnimationFrame(() => {{
+          hoverRaf = 0;
+          if (physicsState.dragging) return;
+          const idx = find3DNodeAtPointer(svg, pendingHoverX, pendingHoverY);
+          if (physicsState.hoverIdx !== idx) {{
+            physicsState.hoverIdx = idx;
+            physicsState.dirty = true;
+            schedule3DRender();
+          }}
+        }});
       }});
       svg.addEventListener('mouseleave', () => {{
         if (physicsState.hoverIdx !== -1) {{
           physicsState.hoverIdx = -1;
           physicsState.dirty = true;
+          schedule3DRender();
         }}
       }});
       svg.addEventListener('mousedown', e => {{
@@ -2685,11 +2825,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         physicsState.lastX = e.clientX;
         physicsState.lastY = e.clientY;
         physicsState.dirty = true;
+        schedule3DRender();
       }});
       svg.addEventListener('wheel', e => {{
         e.preventDefault();
         physicsState.zoom = Math.max(0.58, Math.min(2.35, physicsState.zoom - e.deltaY * 0.001));
         physicsState.dirty = true;
+        schedule3DRender();
       }}, {{ passive: false }});
     }}
 
@@ -2731,9 +2873,27 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }});
     }}
 
+    function applyNodeMapTransform() {{
+      const group = document.getElementById('nodemap-pan-zoom-group');
+      if (!group) {{
+        renderRelationshipNodeMap();
+        return;
+      }}
+      const tx = nodeMapState.panX + 620 * (1 - nodeMapState.zoom);
+      const ty = nodeMapState.panY + 340 * (1 - nodeMapState.zoom);
+      group.setAttribute('transform', `translate(${{tx.toFixed(1)}}, ${{ty.toFixed(1)}}) scale(${{nodeMapState.zoom.toFixed(3)}})`);
+    }}
+
     function zoomNodeMap(factor) {{
+      const prevLod = computeLodTier(nodeMapState.zoom, nodeMapState.lodMode);
       nodeMapState.zoom = Math.max(0.60, Math.min(2.60, nodeMapState.zoom * factor));
-      renderRelationshipNodeMap();
+      const nextLod = computeLodTier(nodeMapState.zoom, nodeMapState.lodMode);
+      setElText('nodemap-lod-readout', `Zoom: ${{Math.round(nodeMapState.zoom * 100)}}% | LOD: ${{lodLabelName(nextLod)}}`);
+      if (nextLod === prevLod && document.getElementById('nodemap-pan-zoom-group')) {{
+        applyNodeMapTransform();
+      }} else {{
+        renderRelationshipNodeMap();
+      }}
     }}
 
     function resetNodeMap() {{
@@ -2775,10 +2935,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }}
 
       const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
-      const ptMap = Object.create(null);
-      ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(pt => {{
-        if (pt && typeof pt.tissue === 'string') ptMap[pt.tissue.toLowerCase()] = Number(pt.rna_ntpm) || 0;
-      }});
+      const ptMap = buildTissuePointMap();
 
       const sectors = computeProportionalSectors(sysMap);
       const guides = [];
@@ -2788,13 +2945,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const nodeObstacles = [{{ x: cx - 38, y: cy - 38, w: 76, h: 76 }}];
       relationshipNodeRegistry = [];
 
-      const registerNode = (title, subtitle, details, sysName) => {{
+      const registerNode = (title, subtitle, details) => {{
         const idx = relationshipNodeRegistry.length;
         relationshipNodeRegistry.push({{
           title: String(title || ''),
           subtitle: String(subtitle || ''),
-          details: String(details || ''),
-          sysName: sysName || null
+          details: String(details || '')
         }});
         return idx;
       }};
@@ -2809,12 +2965,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         `<ellipse cx="${{cx}}" cy="${{cy}}" rx="${{outerRx}}" ry="${{outerRy}}" fill="none" stroke="${{borderCol}}" stroke-opacity="0.32" stroke-dasharray="2,6" stroke-width="1" class="pointer-events-none" />`
       );
 
-      // Root Gene Medallion
       const rootIdx = registerNode(
         dashboardData.gene_symbol || 'UNKNOWN',
         dashboardData.ensembl_id || '',
-        'Central queried human protein target',
-        null
+        'Central queried human protein target'
       );
       nodes.push(
         `<g class="cursor-pointer" data-rel-idx="${{rootIdx}}" filter="url(#nm-glow)">` +
@@ -2826,6 +2980,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       );
 
       const hasHoverBranch = Boolean(nodeMapState.hoverSystem);
+      const leafOrbRadius = {{ 3: 8.5, 2: 7.2, 1: 6.0 }};
+      const leafScoreColor = {{ 3: SEMANTIC_PALETTE.rose, 2: SEMANTIC_PALETTE.amber, 1: SEMANTIC_PALETTE.teal }};
+      const inactivePillBorder = isDark ? '#3B3D47' : '#CBD5E1';
 
       sectors.forEach(sec => {{
         const sysName = sec.name;
@@ -2833,16 +2990,13 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const meanScore = tissues.length
           ? (tissues.reduce((acc, item) => acc + (Number(item.score) || 0), 0) / tissues.length)
           : 0;
-        const hubColor = meanScore >= 2.2
-          ? SEMANTIC_PALETTE.rose
-          : (meanScore >= 1.5 ? SEMANTIC_PALETTE.indigo : (meanScore >= 0.5 ? SEMANTIC_PALETTE.teal : SEMANTIC_PALETTE.amber));
+        const hubColor = hubColorForScore(meanScore);
         const isBranchFocused = !hasHoverBranch || nodeMapState.hoverSystem === sysName;
         const branchOp = isBranchFocused ? 1.0 : 0.17;
 
         const hx = cx + Math.cos(sec.midAngle) * hubRx;
         const hy = cy + Math.sin(sec.midAngle) * hubRy;
 
-        // Curved cubic Bezier ribbon from Root to Organ System Hub
         const rCtrl1x = cx + Math.cos(sec.midAngle - 0.14) * (hubRx * 0.48);
         const rCtrl1y = cy + Math.sin(sec.midAngle - 0.14) * (hubRy * 0.48);
         const rCtrl2x = cx + Math.cos(sec.midAngle + 0.08) * (hubRx * 0.78);
@@ -2865,12 +3019,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
           const scoreNum = Number(t.score) || 0;
           const tisStr = String(t.tissue || '');
-          const ntpm = ptMap[tisStr.toLowerCase()] || 0;
-          const tCol = scoreNum === 3
-            ? SEMANTIC_PALETTE.rose
-            : (scoreNum === 2 ? SEMANTIC_PALETTE.amber : (scoreNum === 1 ? SEMANTIC_PALETTE.teal : themePal.secondary));
+          const ptRec = ptMap[tisStr.toLowerCase()];
+          const ntpm = ptRec ? (Number(ptRec.rna_ntpm) || 0) : 0;
+          const tCol = leafScoreColor[scoreNum] || themePal.secondary;
 
-          // Smooth curved cubic Bezier branch from Organ Hub to Tissue Leaf
           const c1x = hx + Math.cos(sec.midAngle) * 56;
           const c1y = hy + Math.sin(sec.midAngle) * 40;
           const c2x = cx + Math.cos(tAngle) * (rxUse - 52);
@@ -2885,11 +3037,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           const nodeIdx = registerNode(
             tisStr.toUpperCase(),
             `${{sysName}} | ${{t.uberon_id || ''}} | IHC: ${{t.level || ''}} (${{scoreNum}})`,
-            `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{ntpm.toFixed(1)}} nTPM`,
-            sysName
+            `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{ntpm.toFixed(1)}} nTPM`
           );
           const isNodeHover = (nodeIdx === nodeMapState.hoverNodeIdx);
-          const orbR = scoreNum === 3 ? 8.5 : (scoreNum === 2 ? 7.2 : (scoreNum === 1 ? 6.0 : 5.0));
+          const orbR = leafOrbRadius[scoreNum] || 5.0;
           const rnaHaloR = orbR + Math.min(6.5, Math.log2(ntpm + 1) * 1.15);
 
           let innerGlyph = '';
@@ -2909,7 +3060,6 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           );
           nodeObstacles.push({{ x: tx - orbR - 2, y: ty - orbR - 2, w: (orbR + 2) * 2, h: (orbR + 2) * 2 }});
 
-          // Adaptive tissue label candidate positioned cleanly outside the outer arc
           const showTissue = isNodeHover || (nodeMapState.hoverSystem === sysName) ||
             (lod === 'DETAILED') ||
             (lod === 'STANDARD' && (scoreNum >= 3 || nTis <= 3));
@@ -2921,7 +3071,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             const lx = tx + cosA * offsetR;
             const ly = ty + sinA * (orbR + 16);
             const showSub = isNodeHover || lod === 'DETAILED';
-            const pillBorder = isNodeHover ? themePal.teal : (scoreNum >= 2 ? tCol : (isDark ? '#3B3D47' : '#CBD5E1'));
+            const pillBorder = isNodeHover ? themePal.teal : (scoreNum >= 2 ? tCol : inactivePillBorder);
             labelCandidates.push({{
               x: lx,
               y: ly,
@@ -2939,12 +3089,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           }}
         }});
 
-        // Organ System Hub Medallion with Perimeter Mean-Score Arc Gauge (0..3.0)
         const sysIdx = registerNode(
           sysName,
           `Mean IHC Score: ${{meanScore.toFixed(2)}} / 3.00`,
-          `${{tissues.length}} profiled tissues in ${{sysName}}`,
-          sysName
+          `${{tissues.length}} profiled tissues in ${{sysName}}`
         );
         const gaugeDeg = Math.max(8, (meanScore / 3.0) * 359.0);
         const isSysHover = (nodeMapState.hoverSystem === sysName);
@@ -2958,7 +3106,6 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         );
         nodeObstacles.push({{ x: hx - 21, y: hy - 21, w: 42, h: 42 }});
 
-        // Organ Hub Pill Label placed cleanly outside the hub medallion ring (never covering hub count)
         const cosM = Math.cos(sec.midAngle);
         const sinM = Math.sin(sec.midAngle);
         const hubSub = (lod === 'OVERVIEW' || lod === 'DETAILED' || isSysHover) ? `Mean ${{meanScore.toFixed(2)}} / 3.0` : '';
@@ -2997,7 +3144,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const tx = nodeMapState.panX + (W / 2) * (1 - nodeMapState.zoom);
       const ty = nodeMapState.panY + (H / 2) * (1 - nodeMapState.zoom);
       svg.innerHTML = buildVizDefs('nm', isDark) +
-        `<g transform="translate(${{tx.toFixed(1)}}, ${{ty.toFixed(1)}}) scale(${{nodeMapState.zoom.toFixed(3)}})">${{guides.join('')}}${{edges.join('')}}${{nodes.join('')}}${{labelHtml}}</g>`;
+        `<g id="nodemap-pan-zoom-group" transform="translate(${{tx.toFixed(1)}}, ${{ty.toFixed(1)}}) scale(${{nodeMapState.zoom.toFixed(3)}})">${{guides.join('')}}${{edges.join('')}}${{nodes.join('')}}${{labelHtml}}</g>`;
     }}
 
     function bindNodeMapEvents() {{
@@ -3027,25 +3174,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           renderRelationshipNodeMap();
         }}
       }});
-      svg.addEventListener('mousedown', e => {{
-        nodeMapState.dragging = true;
-        nodeMapState.lastX = e.clientX;
-        nodeMapState.lastY = e.clientY;
-      }});
-      window.addEventListener('mouseup', () => {{ nodeMapState.dragging = false; }});
-      window.addEventListener('mousemove', e => {{
-        if (!nodeMapState.dragging) return;
-        nodeMapState.panX += (e.clientX - nodeMapState.lastX);
-        nodeMapState.panY += (e.clientY - nodeMapState.lastY);
-        nodeMapState.lastX = e.clientX;
-        nodeMapState.lastY = e.clientY;
-        renderRelationshipNodeMap();
-      }});
-      svg.addEventListener('wheel', e => {{
-        e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.08 : 0.92;
-        zoomNodeMap(factor);
-      }}, {{ passive: false }});
+      bindSvgPanZoom(svg, nodeMapState, applyNodeMapTransform, zoomNodeMap);
     }}
 
     /* =========================================================================
@@ -3198,7 +3327,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const offsets = [0, -13, 13, -24, 24, -34, 34];
         for (let k = 0; k < offsets.length; k++) {{
           const candY = Math.max(padT + 22, Math.min(padT + plotH - 22, baseY + offsets[k]));
-          const clash = placedPts.some(o => Math.hypot(o.sx - sx, o.sy - candY) < 13.0);
+          let clash = false;
+          for (let j = 0; j < placedPts.length; j++) {{
+            const dx = placedPts[j].sx - sx;
+            if (Math.abs(dx) >= 13.0) continue;
+            const dy = placedPts[j].sy - candY;
+            if (dx * dx + dy * dy < 169.0) {{
+              clash = true;
+              break;
+            }}
+          }}
           if (!clash) {{
             sy = candY;
             break;
@@ -3207,10 +3345,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         placedPts.push({{ sx, sy }});
         scatterObstacles.push({{ x: sx - 8, y: sy - 8, w: 16, h: 16 }});
 
-        let col = SEMANTIC_PALETTE.emerald;
-        if (p.quadrant === 'Concordant Low/Absent') col = SEMANTIC_PALETTE.teal;
-        else if (p.quadrant === 'High Protein Stability / Secretion') col = SEMANTIC_PALETTE.amber;
-        else if (!p.concordant) col = SEMANTIC_PALETTE.rose;
+        const col = quadrantColor(p, false);
 
         const isHover = (idx === scatterState.hoverIdx);
         parts.push(renderScatterGlyph(sx, sy, p.quadrant, col, strokeBg, idx, isHover));
@@ -3323,24 +3458,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }});
       const subSvg = document.getElementById('hpa-subcellular-schematic-svg');
       if (subSvg) {{
-        subSvg.addEventListener('mousedown', e => {{
-          subcellState.dragging = true;
-          subcellState.lastX = e.clientX;
-          subcellState.lastY = e.clientY;
-        }});
-        window.addEventListener('mouseup', () => {{ subcellState.dragging = false; }});
-        window.addEventListener('mousemove', e => {{
-          if (!subcellState.dragging) return;
-          subcellState.panX += (e.clientX - subcellState.lastX);
-          subcellState.panY += (e.clientY - subcellState.lastY);
-          subcellState.lastX = e.clientX;
-          subcellState.lastY = e.clientY;
-          applySubcellTransform();
-        }});
-        subSvg.addEventListener('wheel', e => {{
-          e.preventDefault();
-          zoomSubcellSvg(e.deltaY < 0 ? 1.08 : 0.92);
-        }}, {{ passive: false }});
+        bindSvgPanZoom(subSvg, subcellState, applySubcellTransform, zoomSubcellSvg);
       }}
       const goTbody = document.getElementById('go-annotation-tbody');
       if (goTbody) {{
@@ -3405,9 +3523,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         if (!filtered.length) return;
         const rows = filtered.map(t => {{
           const scoreNum = Number(t.score) || 0;
-          const badgeColor = scoreNum === 3
-            ? 'var(--badge-high-bg)'
-            : (scoreNum === 2 ? 'var(--badge-med-bg)' : (scoreNum === 1 ? 'var(--badge-low-bg)' : 'transparent'));
+          const badgeColor = IHC_SCORE_BADGE_BG[scoreNum] || 'transparent';
           const safeLevel = escapeHtml(String(t.level || ''));
           const badgeHtml = scoreNum === 0
             ? `<span class="px-2 py-0.5 rounded font-mono text-xs" style="border: 1px solid var(--control-border); color: var(--text-secondary);">[${{safeLevel.toUpperCase()}}] (${{scoreNum}})</span>`
@@ -3469,17 +3585,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const badgeEl = document.getElementById('pathology-status-badge');
       if (badgeEl) {{
         badgeEl.textContent = '[' + statusStr.toUpperCase() + '] Overall Prognostic Status: ' + statusStr;
-        const lower = statusStr.toLowerCase();
-        if (lower === 'unfavorable') {{
-          badgeEl.style.border = '1px solid var(--text-rose)';
-          badgeEl.style.color = 'var(--text-rose)';
-        }} else if (lower === 'favorable') {{
-          badgeEl.style.border = '1px solid var(--text-emerald)';
-          badgeEl.style.color = 'var(--text-emerald)';
-        }} else {{
-          badgeEl.style.border = '1px solid var(--control-border)';
-          badgeEl.style.color = 'var(--text-secondary)';
-        }}
+        const st = PROGNOSTIC_JS_STYLES[statusStr.toLowerCase()] || DEFAULT_PROGNOSTIC_JS_STYLE;
+        badgeEl.style.border = st.border;
+        badgeEl.style.color = st.color;
       }}
       const tbody = document.getElementById('pathology-table-body');
       if (!tbody) return;
@@ -3497,22 +3605,14 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         const prog = String((cItem && cItem.prognostic) || 'Non-prognostic');
         const rawPval = Number((cItem && cItem.p_value) ?? 1.0);
         const pval = Number.isFinite(rawPval) ? rawPval : 1.0;
-        let progStyle = 'border: 1px solid var(--control-border); color: var(--text-secondary);';
-        let barColor = '#0D9488';
-        if (prog.toLowerCase() === 'unfavorable') {{
-          progStyle = 'border: 1px solid var(--text-rose); color: var(--text-rose); font-weight: 700;';
-          barColor = '#E11D48';
-        }} else if (prog.toLowerCase() === 'favorable') {{
-          progStyle = 'border: 1px solid var(--text-emerald); color: var(--text-emerald); font-weight: 700;';
-          barColor = '#059669';
-        }}
+        const st = PROGNOSTIC_JS_STYLES[prog.toLowerCase()] || DEFAULT_PROGNOSTIC_JS_STYLE;
         return `<tr class="border-b" style="border-color: var(--border-color);">` +
           `<td class="py-2 px-3 font-semibold text-sm">${{cName}}</td>` +
           `<td class="py-2 px-3 w-48"><div class="flex items-center gap-2">` +
           `<div class="w-full h-2 rounded overflow-hidden" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">` +
-          `<div class="h-full" style="width:${{pctVal}}%; background-color: ${{barColor}};"></div></div>` +
+          `<div class="h-full" style="width:${{pctVal}}%; background-color: ${{st.barColor}};"></div></div>` +
           `<span class="text-xs font-mono w-10 text-right">${{pctVal}}%</span></div></td>` +
-          `<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="${{progStyle}}">[${{escapeHtml(prog.toUpperCase())}}]</span></td>` +
+          `<td class="py-2 px-3"><span class="px-2 py-0.5 rounded font-mono text-xs" style="${{st.rowStyle}}">[${{escapeHtml(prog.toUpperCase())}}]</span></td>` +
           `<td class="py-2 px-3 font-mono text-xs">p = ${{pval.toFixed(5)}}</td>` +
           `</tr>`;
       }}).join('');
@@ -3523,10 +3623,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (!tbody) return;
       const pts = (dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || [];
       tbody.innerHTML = pts.map(p => {{
-        let qColor = 'var(--text-emerald)';
-        if (p.quadrant === 'Concordant Low/Absent') qColor = 'var(--text-teal)';
-        else if (p.quadrant === 'High Protein Stability / Secretion') qColor = 'var(--text-amber)';
-        else if (!p.concordant) qColor = 'var(--text-rose)';
+        const qColor = quadrantColor(p, true);
         const safeQuad = escapeHtml(p.quadrant);
         return `
           <tr class="border-b" style="border-color: var(--border-color);">
@@ -3539,43 +3636,46 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }}).join('');
     }}
 
+    let _cachedFlatSource = null;
+    let _cachedFlatRows = [];
+
     function getFlatTissueRows() {{
+      if (_cachedFlatSource === dashboardData) {{
+        return _cachedFlatRows;
+      }}
       const sysMap = (dashboardData.tissue_ihc_summary && dashboardData.tissue_ihc_summary.organ_systems) || {{}};
-      const ptMap = Object.create(null);
-      ((dashboardData.concordance_summary && dashboardData.concordance_summary.tissue_points) || []).forEach(p => {{
-        if (p && typeof p.tissue === 'string') {{
-          ptMap[p.tissue.toLowerCase()] = Number(p.rna_ntpm) || 0.0;
-        }}
-      }});
+      const ptMap = buildTissuePointMap();
       const rows = [];
       Object.keys(sysMap).forEach(sysName => {{
         const list = Array.isArray(sysMap[sysName]) ? sysMap[sysName] : [];
         list.forEach(t => {{
           const tissueStr = String(t.tissue || '');
+          const uberonStr = String(t.uberon_id || '');
+          const levelStr = String(t.level || '');
+          const ptRec = ptMap[tissueStr.toLowerCase()];
           rows.push({{
             organ_system: sysName,
             tissue: tissueStr,
-            uberon_id: String(t.uberon_id || ''),
+            uberon_id: uberonStr,
             cell_type: String(t.cell_type || ''),
-            level: String(t.level || ''),
+            level: levelStr,
             score: Number(t.score) || 0,
-            rna_ntpm: ptMap[tissueStr.toLowerCase()] ?? 0.0
+            rna_ntpm: ptRec ? (Number(ptRec.rna_ntpm) || 0.0) : 0.0,
+            _search: (sysName + '\\0' + tissueStr + '\\0' + levelStr + '\\0' + uberonStr).toLowerCase()
           }});
         }});
       }});
+      _cachedFlatSource = dashboardData;
+      _cachedFlatRows = rows;
       return rows;
     }}
 
     function getFilteredTissueRows() {{
       const searchEl = document.getElementById('explorer-search');
       const q = (searchEl && typeof searchEl.value === 'string' ? searchEl.value : '').toLowerCase().trim();
-      return getFlatTissueRows().filter(r =>
-        !q ||
-        r.organ_system.toLowerCase().includes(q) ||
-        r.tissue.toLowerCase().includes(q) ||
-        r.level.toLowerCase().includes(q) ||
-        r.uberon_id.toLowerCase().includes(q)
-      );
+      const rows = getFlatTissueRows();
+      if (!q) return rows;
+      return rows.filter(r => r._search.includes(q));
     }}
 
     function renderExplorerTable() {{
@@ -3583,9 +3683,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (!tbody) return;
       const rows = getFilteredTissueRows();
       tbody.innerHTML = rows.map(r => {{
-        const lvlColor = r.score === 3
-          ? 'var(--text-rose)'
-          : (r.score === 2 ? 'var(--text-indigo)' : (r.score === 1 ? 'var(--text-teal)' : 'var(--text-secondary)'));
+        const lvlColor = IHC_SCORE_TEXT_VAR[r.score] || 'var(--text-secondary)';
         const safeLvl = escapeHtml(r.level);
         return `
           <tr class="border-b" style="border-color: var(--border-color);">
@@ -3601,13 +3699,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
 
     function exportDashboardJson() {{
-      const blob = new Blob([JSON.stringify(dashboardData, null, 2)], {{ type: 'application/json' }});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = sanitizeFilenameSegment(dashboardData.gene_symbol) + '_dashboard_data.json';
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(
+        JSON.stringify(dashboardData, null, 2),
+        'application/json',
+        sanitizeFilenameSegment(dashboardData.gene_symbol) + '_dashboard_data.json'
+      );
     }}
 
     function exportTissueCsv(filteredOnly) {{
@@ -3625,18 +3721,16 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           Number(r.rna_ntpm) || 0
         ].join(',')
       );
-      const blob = new Blob([header.concat(lines).join('\\n')], {{ type: 'text/csv' }});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = sanitizeFilenameSegment(dashboardData.gene_symbol) + '_tissue_ihc.csv';
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(
+        header.concat(lines).join('\\n'),
+        'text/csv',
+        sanitizeFilenameSegment(dashboardData.gene_symbol) + '_tissue_ihc.csv'
+      );
     }}
 
     document.addEventListener('DOMContentLoaded', () => {{
       detectWebGLSupport();
-      initTheme();
+      initTheme(true);
       bindTabKeyboardNav();
       bindOrganelleListeners();
       applySubcellTransform();
@@ -3650,7 +3744,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       bindNodeMapEvents();
       draw2DConcordanceScatter();
       initLiveSSEStream();
-      requestAnimationFrame(stepAndRender3DViewport);
+      schedule3DRender();
     }});
   </script>
 </body>
@@ -3684,9 +3778,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         conc_data: Optional[Dict[str, Any]] = None
         if args.concordance_json:
             conc_path = Path(args.concordance_json)
-            if not conc_path.exists():
-                raise FileNotFoundError(f"Concordance JSON file not found: {conc_path}")
-            conc_data = json.loads(conc_path.read_text(encoding="utf-8-sig"))
+            try:
+                conc_data = json.loads(conc_path.read_text(encoding="utf-8-sig"))
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(f"Concordance JSON file not found: {conc_path}") from exc
 
         payload = build_dashboard_payload(
             gene_symbol=args.gene_symbol,

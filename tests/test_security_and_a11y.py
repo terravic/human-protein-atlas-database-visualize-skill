@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import math
@@ -46,6 +47,7 @@ import visualize_subcellular as vs  # noqa: E402
 import visualize_tissue_ihc as vt  # noqa: E402
 
 
+@functools.lru_cache(maxsize=1)
 def _render_fresh_tp53_dashboard() -> str:
     """Compile a fresh TP53 dashboard directly from generate_dashboard.py."""
     entry = hpa_cli.get_atlas_entry("ENSG00000141510", mock=True)
@@ -53,6 +55,82 @@ def _render_fresh_tp53_dashboard() -> str:
     ihc = hpa_cli.get_tissue_expression("ENSG00000141510", mock=True)
     payload = gd.build_dashboard_payload("TP53", entry, sub, ihc)
     return gd.render_dashboard_html(payload)
+
+
+def _run_dashboard_js_harness(
+    test_case: unittest.TestCase,
+    assertions_js: str,
+    *,
+    extra_setup_js: str = "",
+    query_selector_all_js: str = "() => []",
+) -> None:
+    """Execute embedded dashboard JS inside a Node vm context with a mock DOM."""
+    if shutil.which("node") is None:
+        test_case.skipTest("node runtime not installed")
+
+    html_text = _render_fresh_tp53_dashboard()
+    data_match = re.search(
+        r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
+        html_text,
+        flags=re.DOTALL,
+    )
+    cat_match = re.search(
+        r'<script id="hpa-profiles-catalog" type="application/json">\s*(.*?)\s*</script>',
+        html_text,
+        flags=re.DOTALL,
+    )
+    scripts = re.findall(r"<script(?![^>]*application/json)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
+    test_case.assertIsNotNone(data_match)
+    test_case.assertIsNotNone(cat_match)
+    test_case.assertEqual(len(scripts), 1)
+
+    harness = (
+        "const vm = require('vm');\n"
+        "const assert = require('assert');\n"
+        "function makeEl(id) {\n"
+        "  const attrs = new Map();\n"
+        "  const classes = new Set();\n"
+        "  const el = {\n"
+        "    id, innerHTML: '', textContent: '', value: '', style: {}, className: '', options: [],\n"
+        "    classList: { add: c => classes.add(c), remove: c => classes.delete(c),\n"
+        "      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),\n"
+        "      contains: c => classes.has(c) },\n"
+        "    setAttribute: (k, v) => attrs.set(k, String(v)),\n"
+        "    getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),\n"
+        "    removeAttribute: k => attrs.delete(k),\n"
+        "    addEventListener: () => {}, querySelector: () => null, querySelectorAll: () => [], closest: () => null,\n"
+        "    appendChild: child => { if (el.options) el.options.push(child); },\n"
+        "    click: () => {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 840, height: 480 })\n"
+        "  };\n"
+        "  return el;\n"
+        "}\n"
+        "const els = new Map();\n"
+        "const getEl = id => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };\n"
+        f"getEl('hpa-dashboard-data').textContent = {json.dumps(data_match.group(1))};\n"
+        f"getEl('hpa-profiles-catalog').textContent = {json.dumps(cat_match.group(1))};\n"
+        f"{extra_setup_js}\n"
+        "const docEl = makeEl('html'); docEl.setAttribute('data-theme', 'dark');\n"
+        "const ctx = {\n"
+        "  document: {\n"
+        "    documentElement: docEl, getElementById: getEl, createElement: makeEl,\n"
+        "    createTextNode: t => ({ textContent: t }),\n"
+        "    querySelector: () => null,\n"
+        f"    querySelectorAll: {query_selector_all_js},\n"
+        "    addEventListener: () => {},\n"
+        "  },\n"
+        "  window: { location: { origin: 'https://local.test', protocol: 'file:' }, scrollX: 0, scrollY: 0, scrollTo: () => {}, addEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener: () => {} }) },\n"
+        "  performance: { now: () => 1000 }, requestAnimationFrame: () => {}, setTimeout: () => {},\n"
+        "  localStorage: { getItem: () => null, setItem: () => {} },\n"
+        "  Blob: typeof FakeBlob !== 'undefined' ? FakeBlob : undefined,\n"
+        "  URL: Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} }),\n"
+        "  Set, Map, Object, Array, Number, String, Boolean, Math, JSON, Date, RegExp, isFinite, parseFloat, parseInt,\n"
+        "};\n"
+        "vm.createContext(ctx);\n"
+        f"vm.runInContext({json.dumps(scripts[0])}, ctx);\n"
+        f"{assertions_js}\n"
+    )
+    proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
+    test_case.assertEqual(proc.returncode, 0, f"Node harness tests failed: {proc.stderr}")
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -174,50 +252,7 @@ class TestSecurityControls(unittest.TestCase):
 
     def test_embedded_js_syntax_and_sanitization_helpers_via_node(self) -> None:
         """Validate generated dashboard JS syntax, security helpers, depth-9 proto guard, bindDashboardPayload, and filtered CSV."""
-        if shutil.which("node") is None:
-            self.skipTest("node runtime not installed")
-
-        html_text = _render_fresh_tp53_dashboard()
-        data_match = re.search(
-            r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
-            html_text,
-            flags=re.DOTALL,
-        )
-        cat_match = re.search(
-            r'<script id="hpa-profiles-catalog" type="application/json">\s*(.*?)\s*</script>',
-            html_text,
-            flags=re.DOTALL,
-        )
-        scripts = re.findall(r"<script(?![^>]*application/json)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
-        self.assertIsNotNone(data_match)
-        self.assertIsNotNone(cat_match)
-        self.assertEqual(len(scripts), 1)
-        js_code = scripts[0]
-
-        harness = (
-            "const vm = require('vm');\n"
-            "const assert = require('assert');\n"
-            "function makeEl(id) {\n"
-            "  const attrs = new Map();\n"
-            "  const classes = new Set();\n"
-            "  const el = {\n"
-            "    id, innerHTML: '', textContent: '', value: '', style: {}, className: '', options: [],\n"
-            "    classList: { add: c => classes.add(c), remove: c => classes.delete(c),\n"
-            "      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),\n"
-            "      contains: c => classes.has(c) },\n"
-            "    setAttribute: (k, v) => attrs.set(k, String(v)),\n"
-            "    getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),\n"
-            "    removeAttribute: k => attrs.delete(k),\n"
-            "    addEventListener: () => {}, querySelector: () => null, querySelectorAll: () => [], closest: () => null,\n"
-            "    appendChild: child => { if (el.options) el.options.push(child); },\n"
-            "    click: () => {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 840, height: 480 })\n"
-            "  };\n"
-            "  return el;\n"
-            "}\n"
-            "const els = new Map();\n"
-            "const getEl = id => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };\n"
-            f"getEl('hpa-dashboard-data').textContent = {json.dumps(data_match.group(1))};\n"
-            f"getEl('hpa-profiles-catalog').textContent = {json.dumps(cat_match.group(1))};\n"
+        extra_setup = (
             "const orgPlasma = makeEl('cell-organelle-plasma-membrane');\n"
             "orgPlasma.setAttribute('data-name', 'Plasma membrane');\n"
             "orgPlasma.setAttribute('data-go', 'GO:0005886');\n"
@@ -227,22 +262,8 @@ class TestSecurityControls(unittest.TestCase):
             "const orgNodes = [orgPlasma, orgCytosol];\n"
             "let lastBlobParts = null;\n"
             "function FakeBlob(parts) { lastBlobParts = parts; }\n"
-            "const docEl = makeEl('html'); docEl.setAttribute('data-theme', 'dark');\n"
-            "const ctx = {\n"
-            "  document: {\n"
-            "    documentElement: docEl, getElementById: getEl, createElement: makeEl,\n"
-            "    createTextNode: t => ({ textContent: t }),\n"
-            "    querySelector: () => null,\n"
-            "    querySelectorAll: sel => (sel === '.organelle-node' ? orgNodes : []),\n"
-            "    addEventListener: () => {},\n"
-            "  },\n"
-            "  window: { location: { origin: 'https://local.test', protocol: 'file:' }, scrollX: 0, scrollY: 0, scrollTo: () => {}, addEventListener: () => {} },\n"
-            "  Blob: FakeBlob,\n"
-            "  URL: Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} }),\n"
-            "  Set, Map, Object, Array, Number, String, Boolean, Math, JSON, Date, RegExp, isFinite, parseFloat, parseInt,\n"
-            "};\n"
-            "vm.createContext(ctx);\n"
-            f"vm.runInContext({json.dumps(js_code)}, ctx);\n"
+        )
+        assertions = (
             "assert.strictEqual(ctx.escapeHtml('<img src=x onerror=\"1\">'), '&lt;img src=x onerror=&quot;1&quot;&gt;');\n"
             "assert.strictEqual(ctx.sanitizeCsvCell('=CMD()'), '\"\\'=CMD()\"');\n"
             "assert.strictEqual(ctx.sanitizeCsvCell(' =CMD()'), '\"\\' =CMD()\"');\n"
@@ -282,8 +303,12 @@ class TestSecurityControls(unittest.TestCase):
             "assert.strictEqual(csvLines.length, 2, 'Filtered CSV must contain header + 1 liver row, got ' + csvLines.length);\n"
             "assert.ok(csvLines[1].toLowerCase().includes('liver'));\n"
         )
-        proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
-        self.assertEqual(proc.returncode, 0, f"Node helper tests failed: {proc.stderr}")
+        _run_dashboard_js_harness(
+            self,
+            assertions,
+            extra_setup_js=extra_setup,
+            query_selector_all_js="sel => (sel === '.organelle-node' ? orgNodes : [])",
+        )
 
     def test_stored_xss_sinks_and_nan_json_rejected(self) -> None:
         """Pre-enriched counts, system_color, quadrant_counts, and NaN JSON must neutralize/reject attacks."""
@@ -407,40 +432,52 @@ class TestAccessibilityAndHygiene(unittest.TestCase):
         self.assertNotIn("overflow-x-auto: auto;", html_text)
 
     def test_wcag_22_aa_color_contrast_ratios(self) -> None:
-        """All Light and Dark mode text and UI control color pairs must satisfy WCAG 2.2 AA."""
+        """All Light and Dark mode text and UI control CSS token pairs must satisfy WCAG 2.2 AA."""
+        html_text = _render_fresh_tp53_dashboard()
+        light_block = re.search(r':root,\s*html\[data-theme="light"\]\s*\{([^}]*)\}', html_text)
+        dark_block = re.search(r'html\[data-theme="dark"\]\s*\{([^}]*)\}', html_text)
+        self.assertIsNotNone(light_block, "Missing light theme CSS token block")
+        self.assertIsNotNone(dark_block, "Missing dark theme CSS token block")
+
+        def parse_hex_vars(block: str) -> dict[str, str]:
+            return dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\b", block))
+
+        light = parse_hex_vars(light_block.group(1))
+        dark = parse_hex_vars(dark_block.group(1))
+
         text_pairs = [
-            ("#1C1917", "#FFFFFF"),
-            ("#1C1917", "#FAFAF9"),
-            ("#57534E", "#FFFFFF"),
-            ("#57534E", "#FAFAF9"),
-            ("#0F766E", "#FFFFFF"),
-            ("#FFFFFF", "#0F766E"),
-            ("#047857", "#FFFFFF"),
-            ("#B45309", "#FFFFFF"),
-            ("#4F46E5", "#FFFFFF"),
-            ("#BE123C", "#FFFFFF"),
-            ("#FFFFFF", "#4F46E5"),
-            ("#FFFFFF", "#E11D48"),
-            ("#ECE8E2", "#16171D"),
-            ("#ECE8E2", "#0D0E11"),
-            ("#9A9895", "#16171D"),
-            ("#2DD4BF", "#16171D"),
-            ("#34D399", "#16171D"),
-            ("#FBBF24", "#16171D"),
-            ("#818CF8", "#16171D"),
-            ("#FB7185", "#16171D"),
+            (light["--text-primary"], light["--bg-surface"]),
+            (light["--text-primary"], light["--bg-page"]),
+            (light["--text-secondary"], light["--bg-surface"]),
+            (light["--text-secondary"], light["--bg-page"]),
+            (light["--text-teal"], light["--bg-surface"]),
+            ("#FFFFFF", light["--btn-primary-bg"]),
+            (light["--text-emerald"], light["--bg-surface"]),
+            (light["--text-amber"], light["--bg-surface"]),
+            (light["--text-indigo"], light["--bg-surface"]),
+            (light["--text-rose"], light["--bg-surface"]),
+            ("#FFFFFF", light["--badge-med-bg"]),
+            ("#FFFFFF", light["--badge-high-bg"]),
+            (dark["--text-primary"], dark["--bg-surface"]),
+            (dark["--text-primary"], dark["--bg-page"]),
+            (dark["--text-secondary"], dark["--bg-surface"]),
+            (dark["--text-teal"], dark["--bg-surface"]),
+            (dark["--text-emerald"], dark["--bg-surface"]),
+            (dark["--text-amber"], dark["--bg-surface"]),
+            (dark["--text-indigo"], dark["--bg-surface"]),
+            (dark["--text-rose"], dark["--bg-surface"]),
         ]
         for fg, bg in text_pairs:
             ratio = _contrast_ratio(fg, bg)
             self.assertGreaterEqual(ratio, 4.5, f"Text contrast {fg} on {bg} is {ratio:.2f}:1 (< 4.5:1)")
 
         ui_pairs = [
-            ("#76726D", "#FFFFFF"),
-            ("#76726D", "#FAFAF9"),
-            ("#6B6E7B", "#16171D"),
-            ("#6B6E7B", "#0D0E11"),
-            ("#0F766E", "#FFFFFF"),
-            ("#2DD4BF", "#16171D"),
+            (light["--control-border"], light["--bg-surface"]),
+            (light["--control-border"], light["--bg-page"]),
+            (dark["--control-border"], dark["--bg-surface"]),
+            (dark["--control-border"], dark["--bg-page"]),
+            (light["--focus-ring"], light["--bg-surface"]),
+            (dark["--focus-ring"], dark["--bg-surface"]),
         ]
         for fg, bg in ui_pairs:
             ratio = _contrast_ratio(fg, bg)
@@ -585,56 +622,7 @@ class TestVisualizationCraftAndAdaptiveLod(unittest.TestCase):
 
     def test_lod_tiers_collision_avoidance_and_rendered_layout_via_node(self) -> None:
         """Verify adaptive LOD tiers, obstacle-aware label collision avoidance, and zero-overlap rendering."""
-        if shutil.which("node") is None:
-            self.skipTest("node runtime not installed")
-
-        html_text = _render_fresh_tp53_dashboard()
-        data_match = re.search(
-            r'<script id="hpa-dashboard-data" type="application/json">\s*(.*?)\s*</script>',
-            html_text,
-            flags=re.DOTALL,
-        )
-        cat_match = re.search(
-            r'<script id="hpa-profiles-catalog" type="application/json">\s*(.*?)\s*</script>',
-            html_text,
-            flags=re.DOTALL,
-        )
-        scripts = re.findall(r"<script(?![^>]*application/json)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
-        self.assertIsNotNone(data_match)
-        self.assertIsNotNone(cat_match)
-        self.assertEqual(len(scripts), 1)
-
-        harness = (
-            "const vm = require('vm');\n"
-            "const assert = require('assert');\n"
-            "function makeEl(id) {\n"
-            "  const attrs = new Map();\n"
-            "  const classes = new Set();\n"
-            "  return {\n"
-            "    id, innerHTML: '', textContent: '', style: {}, className: '',\n"
-            "    classList: { add: c => classes.add(c), remove: c => classes.delete(c),\n"
-            "      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),\n"
-            "      contains: c => classes.has(c) },\n"
-            "    setAttribute: (k, v) => attrs.set(k, String(v)),\n"
-            "    getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),\n"
-            "    addEventListener: () => {}, querySelectorAll: () => [], closest: () => null,\n"
-            "    appendChild: () => {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 840, height: 480 })\n"
-            "  };\n"
-            "}\n"
-            "const els = new Map();\n"
-            "const getEl = id => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };\n"
-            f"getEl('hpa-dashboard-data').textContent = {json.dumps(data_match.group(1))};\n"
-            f"getEl('hpa-profiles-catalog').textContent = {json.dumps(cat_match.group(1))};\n"
-            "const docEl = makeEl('html'); docEl.setAttribute('data-theme', 'dark');\n"
-            "const ctx = {\n"
-            "  document: { documentElement: docEl, getElementById: getEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: makeEl, createTextNode: t => ({ textContent: t }) },\n"
-            "  window: { location: { origin: 'https://local.test', protocol: 'file:' }, scrollX: 0, scrollY: 0, scrollTo: () => {}, addEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener: () => {} }) },\n"
-            "  performance: { now: () => 1000 }, requestAnimationFrame: () => {}, setTimeout: () => {},\n"
-            "  localStorage: { getItem: () => null, setItem: () => {} },\n"
-            "  URL, Set, Map, Object, Array, Number, String, Boolean, Math, JSON, Date, RegExp, isFinite, parseFloat, parseInt\n"
-            "};\n"
-            "vm.createContext(ctx);\n"
-            f"vm.runInContext({json.dumps(scripts[0])}, ctx);\n"
+        assertions = (
             # 1. Verify LOD tiers and overrides
             "assert.strictEqual(ctx.computeLodTier(0.70, 'AUTO'), 'OVERVIEW');\n"
             "assert.strictEqual(ctx.computeLodTier(1.00, 'AUTO'), 'STANDARD');\n"
@@ -695,8 +683,7 @@ class TestVisualizationCraftAndAdaptiveLod(unittest.TestCase):
             "const scDet = countPillOverlaps(getEl('concordance-scatter-viewport').innerHTML);\n"
             "assert.ok(scDet.count >= 6 && scDet.overlaps === 0, 'Detailed scatter pills overlap: ' + JSON.stringify(scDet));\n"
         )
-        proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
-        self.assertEqual(proc.returncode, 0, f"Visualization craft Node tests failed: {proc.stderr}")
+        _run_dashboard_js_harness(self, assertions)
 
 
 if __name__ == "__main__":

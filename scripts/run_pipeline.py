@@ -21,7 +21,7 @@ import json
 import logging
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -40,127 +40,46 @@ logging.basicConfig(
 logger = logging.getLogger("run_pipeline")
 
 
-def run_pipeline(
-    gene: Optional[str] = None,
-    ensembl_id: Optional[str] = None,
-    tissues: Optional[List[str]] = None,
-    output_dir: str = "./output",
-    mock: bool = False,
-    update_root_dashboard: bool = False,
-) -> Path:
-    """Execute the complete HPA query, enrichment, concordance, and dashboard pipeline."""
-    # Step 1: Verify mandatory workspace license guard
-    workspace_root = hpa_cli.resolve_workspace_root()
-    license_path = hpa_cli.verify_license_guard()
+def _write_json(path: Path, payload: Any) -> None:
+    path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _display_rel_path(path: Path, root: Path) -> Path:
     try:
-        rel_license_path = license_path.resolve().relative_to(workspace_root.resolve())
+        return path.resolve().relative_to(root.resolve())
     except ValueError:
-        rel_license_path = Path(license_path.name)
-    logger.info("Verified HPA license guard at %s", rel_license_path)
+        return Path(path.name)
 
-    if not gene and ensembl_id is None:
-        raise ValueError("Either --gene (-g) or --ensembl_id (-e) must be specified.")
 
-    explicit_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id)) if ensembl_id is not None else None
+def _sync_root_dashboards(workspace_root: Path, dashboard_path: Path, dashboard_html: str) -> None:
+    try:
+        resolved_dashboard = dashboard_path.resolve()
+        for candidate in (
+            workspace_root / "dashboard.html",
+            workspace_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
+        ):
+            if candidate.parent.exists() and candidate.resolve() != resolved_dashboard:
+                candidate.write_text(dashboard_html, encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Could not update workspace root dashboard.html: %s", exc)
 
-    out_dir = Path(output_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Step 2: Resolve gene symbol to Ensembl ID and reconcile explicit --ensembl_id
-    if gene:
-        resolved = hpa_cli.resolve_ensembl_id(gene, mock=mock)
-        target_ensembl = resolved["ensembl_id"]
-        if explicit_ensembl is not None and target_ensembl != explicit_ensembl:
-            raise ValueError(
-                f"Conflicting inputs: --gene '{gene}' resolved to '{target_ensembl}', "
-                f"which does not match --ensembl_id '{explicit_ensembl}'."
-            )
-        target_gene = resolved.get("gene_symbol", gene.upper())
-        (out_dir / "resolved_id.json").write_text(json.dumps(resolved, indent=2) + "\n", encoding="utf-8")
-    else:
-        assert explicit_ensembl is not None
-        target_ensembl = explicit_ensembl
-        target_gene = target_ensembl
-
-    # Step 3: Fetch full atlas entry
-    atlas_entry = hpa_cli.get_atlas_entry(target_ensembl, mock=mock)
-    if atlas_entry.get("Gene"):
-        target_gene = str(atlas_entry["Gene"])
-    atlas_entry_path = out_dir / "atlas_entry.json"
-    atlas_entry_path.write_text(json.dumps(atlas_entry, indent=2) + "\n", encoding="utf-8")
-
-    # Step 4: Fetch tissue IHC expression
-    tissue_ihc = hpa_cli.get_tissue_expression(target_ensembl, tissues=tissues, mock=mock)
-    tissue_ihc_path = out_dir / "tissue_ihc.json"
-    tissue_ihc_path.write_text(json.dumps(tissue_ihc, indent=2) + "\n", encoding="utf-8")
-
-    # Step 5: Fetch subcellular localization
-    subcellular_raw = hpa_cli.get_subcellular_location(target_ensembl, mock=mock)
-    subcellular_raw_path = out_dir / "subcellular_raw.json"
-    subcellular_raw_path.write_text(json.dumps(subcellular_raw, indent=2) + "\n", encoding="utf-8")
-
-    # Step 6: Enrich subcellular localization and generate SVG cell model
-    subcellular_enriched = vs.enrich_subcellular_data(subcellular_raw)
-    subcellular_svg = vs.render_subcellular_svg(subcellular_enriched)
-    subcell_json_path = out_dir / "subcellular_enriched.json"
-    subcell_html_path = out_dir / "subcellular_map.html"
-    subcell_json_path.write_text(json.dumps(subcellular_enriched, indent=2) + "\n", encoding="utf-8")
-    subcell_html_path.write_text(subcellular_svg + "\n", encoding="utf-8")
-
-    # Step 7: Group tissue IHC into 10 anatomical systems and compute stain scores
-    tissue_enriched = vt.analyze_tissue_ihc(tissue_ihc)
-    tissue_html = vt.render_tissue_ihc_html(tissue_enriched)
-    tissue_enriched_path = out_dir / "tissue_ihc_enriched.json"
-    tissue_html_path = out_dir / "tissue_ihc_atlas.html"
-    tissue_enriched_path.write_text(json.dumps(tissue_enriched, indent=2) + "\n", encoding="utf-8")
-    tissue_html_path.write_text(tissue_html + "\n", encoding="utf-8")
-
-    # Step 8: Calculate RNA vs. Protein concordance matrix
-    concordance = vc.evaluate_concordance(atlas_entry, tissue_ihc)
-    concordance_html = vc.render_concordance_html(concordance)
-    concordance_json_path = out_dir / "concordance_summary.json"
-    concordance_html_path = out_dir / "concordance_matrix.html"
-    concordance_json_path.write_text(json.dumps(concordance, indent=2) + "\n", encoding="utf-8")
-    concordance_html_path.write_text(concordance_html + "\n", encoding="utf-8")
-
-    # Step 9: Compile standalone HTML5 interactive dashboard
-    dashboard_payload = gd.build_dashboard_payload(
-        gene_symbol=target_gene,
-        atlas_entry=atlas_entry,
-        subcellular_data=subcellular_enriched,
-        tissue_data=tissue_enriched,
-        concordance_data=concordance,
-    )
-    dashboard_html = gd.render_dashboard_html(dashboard_payload)
-    dashboard_path = out_dir / "dashboard.html"
-    dashboard_path.write_text(dashboard_html, encoding="utf-8")
-
-    # Optionally update workspace root and nested skill dashboard.html when explicitly requested
-    if update_root_dashboard:
-        try:
-            ws_root = hpa_cli.resolve_workspace_root()
-            for candidate in [
-                ws_root / "dashboard.html",
-                ws_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
-            ]:
-                if candidate.parent.exists() and candidate.resolve() != dashboard_path.resolve():
-                    candidate.write_text(dashboard_html, encoding="utf-8")
-        except OSError as exc:
-            logger.warning("Could not update workspace root dashboard.html: %s", exc)
-
-    # Step 10: Print terminal summary with citations and scientific disclaimer
+def _format_summary(
+    *,
+    target_gene: str,
+    target_ensembl: str,
+    dashboard_payload: Dict[str, Any],
+    subcellular_enriched: Dict[str, Any],
+    tissue_enriched: Dict[str, Any],
+    concordance: Dict[str, Any],
+    rel_dashboard_path: Path,
+) -> str:
     top_systems = [
         f"{m['organ_system']} ({m['organ_score']:.2f})"
         for m in tissue_enriched.get("ranked_organ_systems", [])[:3]
     ]
     main_locs = ", ".join(subcellular_enriched.get("main_locations", [])) or "None"
-
-    try:
-        rel_dashboard_path = dashboard_path.resolve().relative_to(workspace_root.resolve())
-    except ValueError:
-        rel_dashboard_path = Path(dashboard_path.name)
-
-    summary_lines = [
+    return "\n".join([
         "=" * 78,
         "HUMAN PROTEIN ATLAS DATABASE VISUALIZE - PIPELINE SUMMARY",
         "=" * 78,
@@ -179,8 +98,99 @@ def run_pipeline(
         "Disclaimer:",
         "  HPA expression levels, antibody staining, and subcellular localizations are experimental research data derived from cell lines and human tissue microarrays. They are intended for scientific research and must not be used as clinical diagnostic or medical guidance.",
         "=" * 78,
-    ]
-    print("\n".join(summary_lines))
+    ])
+
+
+def run_pipeline(
+    gene: Optional[str] = None,
+    ensembl_id: Optional[str] = None,
+    tissues: Optional[List[str]] = None,
+    output_dir: str = "./output",
+    mock: bool = False,
+    update_root_dashboard: bool = False,
+) -> Path:
+    """Execute the complete HPA query, enrichment, concordance, and dashboard pipeline."""
+    workspace_root = hpa_cli.resolve_workspace_root()
+    license_path = hpa_cli.verify_license_guard()
+    logger.info("Verified HPA license guard at %s", _display_rel_path(license_path, workspace_root))
+
+    if not gene and ensembl_id is None:
+        raise ValueError("Either --gene (-g) or --ensembl_id (-e) must be specified.")
+
+    explicit_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id)) if ensembl_id is not None else None
+
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Share one client across live calls so the 2.0 QPS throttle applies across pipeline stages.
+    http_client = None if mock else hpa_cli.RateLimitedHttpClient(qps=2.0)
+
+    if gene:
+        resolved = hpa_cli.resolve_ensembl_id(gene, mock=mock, client=http_client)
+        target_ensembl = resolved["ensembl_id"]
+        if explicit_ensembl is not None and target_ensembl != explicit_ensembl:
+            raise ValueError(
+                f"Conflicting inputs: --gene '{gene}' resolved to '{target_ensembl}', "
+                f"which does not match --ensembl_id '{explicit_ensembl}'."
+            )
+        target_gene = resolved.get("gene_symbol", gene.upper())
+        _write_json(out_dir / "resolved_id.json", resolved)
+    else:
+        assert explicit_ensembl is not None
+        target_ensembl = explicit_ensembl
+        target_gene = target_ensembl
+
+    atlas_entry = hpa_cli.get_atlas_entry(target_ensembl, mock=mock, client=http_client)
+    if atlas_entry.get("Gene"):
+        target_gene = str(atlas_entry["Gene"])
+    _write_json(out_dir / "atlas_entry.json", atlas_entry)
+
+    tissue_ihc = hpa_cli.get_tissue_expression(target_ensembl, tissues=tissues, mock=mock, client=http_client)
+    _write_json(out_dir / "tissue_ihc.json", tissue_ihc)
+
+    subcellular_raw = hpa_cli.get_subcellular_location(target_ensembl, mock=mock, client=http_client)
+    _write_json(out_dir / "subcellular_raw.json", subcellular_raw)
+
+    subcellular_enriched = vs.enrich_subcellular_data(subcellular_raw)
+    subcellular_svg = vs.render_subcellular_svg(subcellular_enriched)
+    _write_json(out_dir / "subcellular_enriched.json", subcellular_enriched)
+    (out_dir / "subcellular_map.html").write_text(subcellular_svg + "\n", encoding="utf-8")
+
+    tissue_enriched = vt.analyze_tissue_ihc(tissue_ihc)
+    tissue_html = vt.render_tissue_ihc_html(tissue_enriched)
+    _write_json(out_dir / "tissue_ihc_enriched.json", tissue_enriched)
+    (out_dir / "tissue_ihc_atlas.html").write_text(tissue_html + "\n", encoding="utf-8")
+
+    concordance = vc.evaluate_concordance(atlas_entry, tissue_ihc)
+    concordance_html = vc.render_concordance_html(concordance)
+    _write_json(out_dir / "concordance_summary.json", concordance)
+    (out_dir / "concordance_matrix.html").write_text(concordance_html + "\n", encoding="utf-8")
+
+    dashboard_payload = gd.build_dashboard_payload(
+        gene_symbol=target_gene,
+        atlas_entry=atlas_entry,
+        subcellular_data=subcellular_enriched,
+        tissue_data=tissue_enriched,
+        concordance_data=concordance,
+    )
+    dashboard_html = gd.render_dashboard_html(dashboard_payload)
+    dashboard_path = out_dir / "dashboard.html"
+    dashboard_path.write_text(dashboard_html, encoding="utf-8")
+
+    if update_root_dashboard:
+        _sync_root_dashboards(workspace_root, dashboard_path, dashboard_html)
+
+    print(
+        _format_summary(
+            target_gene=target_gene,
+            target_ensembl=target_ensembl,
+            dashboard_payload=dashboard_payload,
+            subcellular_enriched=subcellular_enriched,
+            tissue_enriched=tissue_enriched,
+            concordance=concordance,
+            rel_dashboard_path=_display_rel_path(dashboard_path, workspace_root),
+        )
+    )
     return dashboard_path
 
 

@@ -61,6 +61,12 @@ MOCK_GENE_MAP: Dict[str, str] = {
     "HER2": "ENSG00000141736",
 }
 
+# Maps Ensembl ID -> (canonical symbol, sample_data fixture prefix)
+_MOCK_PROFILES: Dict[str, tuple[str, str]] = {
+    "ENSG00000141510": ("TP53", "tp53"),
+    "ENSG00000141736": ("ERBB2", "erbb2"),
+}
+
 
 def resolve_workspace_root() -> Path:
     """Identify the workspace root directory across root or nested skill invocations."""
@@ -204,17 +210,12 @@ class RateLimitedHttpClient:
                             f"Response from {safe_url} exceeded maximum allowed size of {MAX_RESPONSE_BYTES} bytes."
                         )
                     return raw_bytes.decode("utf-8")
-            except urllib.error.HTTPError as exc:
-                if 400 <= exc.code < 500 and exc.code != 429:
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
                     raise RuntimeError(
                         f"HTTP {exc.code} retrieving URL {safe_url}: {exc}. "
                         "Use --mock for offline deterministic execution."
                     ) from exc
-                last_err = exc
-                logger.warning("Request to %s failed (attempt %d/%d): %s", safe_url, attempt + 1, retries, exc)
-                if attempt < retries - 1:
-                    time.sleep((2 ** attempt) * 0.5)
-            except (urllib.error.URLError, TimeoutError) as exc:
                 last_err = exc
                 logger.warning("Request to %s failed (attempt %d/%d): %s", safe_url, attempt + 1, retries, exc)
                 if attempt < retries - 1:
@@ -227,21 +228,42 @@ class RateLimitedHttpClient:
 
 def _load_sample_fixture(filename: str) -> Dict[str, Any]:
     fixture_path = SAMPLE_DATA_DIR / filename
-    if not fixture_path.exists():
-        raise FileNotFoundError(f"Required sample fixture not found: {fixture_path}")
-    return json.loads(fixture_path.read_text(encoding="utf-8-sig"))
+    try:
+        return json.loads(fixture_path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Required sample fixture not found: {fixture_path}") from exc
 
 
-def _select_mock_prefix(identifier: str) -> str:
+def _resolve_mock_profile(identifier: str) -> tuple[str, str]:
     clean = identifier.strip().upper()
-    if clean in ("ERBB2", "HER2", "ENSG00000141736"):
-        return "erbb2"
-    if clean in ("TP53", "P53", "ENSG00000141510"):
-        return "tp53"
+    ensembl_id = MOCK_GENE_MAP.get(clean, clean)
+    profile = _MOCK_PROFILES.get(ensembl_id)
+    if profile is not None:
+        return profile
     raise ValueError(
         f"No offline mock fixture available for '{identifier}'. "
         "Supported mock targets: TP53 (ENSG00000141510), ERBB2/HER2 (ENSG00000141736)."
     )
+
+
+def _select_mock_prefix(identifier: str) -> str:
+    return _resolve_mock_profile(identifier)[1]
+
+
+def _query_hpa_search(
+    search: str,
+    columns: str,
+    client: Optional[RateLimitedHttpClient] = None,
+) -> Any:
+    """Execute a live HPA search_download.php JSON query."""
+    http = client or RateLimitedHttpClient(qps=2.0)
+    params = urllib.parse.urlencode({
+        "search": search,
+        "format": "json",
+        "columns": columns,
+        "compress": "no",
+    })
+    return json.loads(http.get_text(f"{HPA_SEARCH_URL}?{params}"))
 
 
 def _parse_tissues_arg(raw_tissues: Optional[str]) -> Optional[List[str]]:
@@ -272,10 +294,7 @@ def resolve_ensembl_id(gene_symbol: str, mock: bool = False, client: Optional[Ra
         raise ValueError("Gene symbol must be a non-empty string.")
 
     if ENSEMBL_ID_RE.match(symbol):
-        canonical_symbol = symbol
-        if mock:
-            prefix = _select_mock_prefix(symbol)
-            canonical_symbol = "ERBB2" if prefix == "erbb2" else "TP53"
+        canonical_symbol = _resolve_mock_profile(symbol)[0] if mock else symbol
         return {
             "gene_symbol": canonical_symbol,
             "ensembl_id": symbol,
@@ -290,7 +309,7 @@ def resolve_ensembl_id(gene_symbol: str, mock: bool = False, client: Optional[Ra
                 f"Supported mock symbols: {', '.join(sorted(MOCK_GENE_MAP.keys()))}"
             )
         ensembl_id = MOCK_GENE_MAP[symbol]
-        canonical_symbol = "ERBB2" if ensembl_id == "ENSG00000141736" else "TP53"
+        canonical_symbol = _MOCK_PROFILES[ensembl_id][0]
         return {
             "gene_symbol": canonical_symbol,
             "ensembl_id": ensembl_id,
@@ -298,15 +317,7 @@ def resolve_ensembl_id(gene_symbol: str, mock: bool = False, client: Optional[Ra
             "mode": "mock",
         }
 
-    http = client or RateLimitedHttpClient(qps=2.0)
-    params = urllib.parse.urlencode({
-        "search": symbol,
-        "format": "json",
-        "columns": "g,eg,gs,gd,up",
-        "compress": "no",
-    })
-    raw = http.get_text(f"{HPA_SEARCH_URL}?{params}")
-    records = json.loads(raw)
+    records = _query_hpa_search(symbol, "g,eg,gs,gd,up", client=client)
     dict_records = [item for item in records if isinstance(item, dict)] if isinstance(records, list) else []
     if not dict_records:
         raise ValueError(f"No Human Protein Atlas entry found for gene symbol '{symbol}'.")
@@ -365,48 +376,52 @@ def get_tissue_expression(
     return data
 
 
+def _find_xml_text(node: ET.Element, *paths: str, default: str = "") -> str:
+    """Return stripped text of the first matching XML child path, or default."""
+    for path in paths:
+        el = node.find(path)
+        if el is not None and el.text and el.text.strip():
+            return el.text.strip()
+    return default
+
+
 def _parse_xml_tissue_expression(xml_text: str, ensembl_id: str) -> Dict[str, Any]:
     """Parse <tissueExpression technology='IHC'> and <verification> from HPA XML safely."""
-    if len(xml_text.encode("utf-8", errors="ignore")) > MAX_RESPONSE_BYTES:
+    # UTF-8 encodes each code point in 1..4 bytes, so skip full encode outside the boundary band.
+    if len(xml_text) > MAX_RESPONSE_BYTES or (
+        len(xml_text) > MAX_RESPONSE_BYTES // 4
+        and len(xml_text.encode("utf-8", errors="ignore")) > MAX_RESPONSE_BYTES
+    ):
         raise ValueError(f"XML payload exceeds maximum allowed size of {MAX_RESPONSE_BYTES} bytes.")
     if XML_DANGEROUS_DECL_RE.search(xml_text):
         raise ValueError("XML payload contains disallowed DTD or ENTITY declarations.")
 
     root = SAFE_ET.fromstring(xml_text)
-    gene_name_el = root.find(".//entry/name")
-    if gene_name_el is None:
-        gene_name_el = root.find(".//name")
-    gene_symbol = gene_name_el.text.strip() if (gene_name_el is not None and gene_name_el.text) else ensembl_id
+    gene_symbol = _find_xml_text(root, "./entry/name", ".//entry/name", ".//name", default=ensembl_id)
 
     blocks = (
-        root.findall(".//entry/tissueExpression[@technology='IHC'][@assayType='tissue']")
+        root.findall("./entry/tissueExpression[@technology='IHC'][@assayType='tissue']")
+        or root.findall(".//entry/tissueExpression[@technology='IHC'][@assayType='tissue']")
         or root.findall(".//tissueExpression[@technology='IHC'][@assayType='tissue']")
         or root.findall(".//tissueExpression[@technology='IHC']")
     )
 
     verification = "Uncertain"
     for block in blocks:
-        ver_el = block.find("verification")
-        if ver_el is not None and ver_el.text and ver_el.text.strip():
-            verification = ver_el.text.strip().capitalize()
+        ver_text = _find_xml_text(block, "verification")
+        if ver_text:
+            verification = ver_text.capitalize()
             break
 
     tissue_map: Dict[str, Dict[str, str]] = {}
     for block in blocks:
         for data_el in block.findall("data"):
-            tissue_el = data_el.find("tissue")
-            if tissue_el is None or not tissue_el.text or not tissue_el.text.strip():
+            tissue_name = _find_xml_text(data_el, "tissue").lower()
+            if not tissue_name:
                 continue
-            tissue_name = tissue_el.text.strip().lower()
-            level_el = data_el.find(".//level[@type='expression']")
-            if level_el is None:
-                level_el = data_el.find(".//level")
-            level_val = level_el.text.strip().capitalize() if (level_el is not None and level_el.text) else "Not detected"
-            if level_val.lower() == "not detected":
-                level_val = "Not detected"
-
-            cell_type_el = data_el.find(".//tissueCell/cellType")
-            cell_type = cell_type_el.text.strip() if (cell_type_el is not None and cell_type_el.text) else "glandular cells"
+            level_raw = _find_xml_text(data_el, ".//level[@type='expression']", ".//level")
+            level_val = level_raw.capitalize() if level_raw else "Not detected"
+            cell_type = _find_xml_text(data_el, ".//tissueCell/cellType", default="glandular cells")
             tissue_map[tissue_name] = {
                 "tissue": tissue_name,
                 "level": level_val,
@@ -437,15 +452,7 @@ def get_subcellular_location(
         data["ensembl_id"] = clean_id
         return data
 
-    http = client or RateLimitedHttpClient(qps=2.0)
-    params = urllib.parse.urlencode({
-        "search": clean_id,
-        "format": "json",
-        "columns": "g,eg,scl,scml,scal",
-        "compress": "no",
-    })
-    raw = http.get_text(f"{HPA_SEARCH_URL}?{params}")
-    records = json.loads(raw)
+    records = _query_hpa_search(clean_id, "g,eg,scl,scml,scal", client=client)
     rec = _select_live_record(records, clean_id)
     if rec is None:
         return {
@@ -500,15 +507,7 @@ def get_atlas_entry(
         data["Ensembl"] = clean_id
         return data
 
-    http = client or RateLimitedHttpClient(qps=2.0)
-    params = urllib.parse.urlencode({
-        "search": clean_id,
-        "format": "json",
-        "columns": DEFAULT_COLUMNS,
-        "compress": "no",
-    })
-    raw = http.get_text(f"{HPA_SEARCH_URL}?{params}")
-    records = json.loads(raw)
+    records = _query_hpa_search(clean_id, DEFAULT_COLUMNS, client=client)
     rec = _select_live_record(records, clean_id)
     if rec is None:
         raise ValueError(f"No matching HPA atlas record returned for Ensembl ID '{clean_id}'.")
@@ -541,24 +540,17 @@ def search_hpa(
         raise ValueError("Search query (--query) must be a non-empty string.")
 
     if mock:
-        tp53 = _load_sample_fixture("tp53_entry.json")
-        erbb2 = _load_sample_fixture("erbb2_entry.json")
         q_lower = clean_query.lower()
         if "erbb2" in q_lower or "her2" in q_lower or "membrane" in q_lower:
-            return [erbb2]
+            return [_load_sample_fixture("erbb2_entry.json")]
         if "tp53" in q_lower or "p53" in q_lower or "nucleoplasm" in q_lower:
-            return [tp53]
-        return [tp53, erbb2]
+            return [_load_sample_fixture("tp53_entry.json")]
+        return [
+            _load_sample_fixture("tp53_entry.json"),
+            _load_sample_fixture("erbb2_entry.json"),
+        ]
 
-    http = client or RateLimitedHttpClient(qps=2.0)
-    params = urllib.parse.urlencode({
-        "search": clean_query,
-        "format": "json",
-        "columns": DEFAULT_COLUMNS,
-        "compress": "no",
-    })
-    raw = http.get_text(f"{HPA_SEARCH_URL}?{params}")
-    records = json.loads(raw)
+    records = _query_hpa_search(clean_query, DEFAULT_COLUMNS, client=client)
     return [r for r in records if isinstance(r, dict)] if isinstance(records, list) else []
 
 
@@ -627,7 +619,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             result = search_hpa(args.query, mock=args.mock)
         else:
             parser.error(f"Unknown subcommand: {cmd}")
-            return 1
 
         _write_output(result, args.output)
         return 0

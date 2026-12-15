@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import html
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import sys
@@ -34,12 +36,76 @@ logger = logging.getLogger("visualize_subcellular")
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ONTOLOGY_PATH = SKILL_DIR / "references" / "subcellular_ontology.json"
 
+_SPLIT_RE = re.compile(r"[;,]")
+_SLUG_RE = re.compile(r"[^a-z0-9_-]")
+
+_MAIN_COLOR = "#0D9488"
+_ADDITIONAL_COLOR = "#4F46E5"
+
+_RIBOSOME_COORDS = (
+    (292, 224), (284, 240), (278, 258), (274, 276), (273, 295),
+    (275, 314), (279, 333), (286, 352), (296, 369), (309, 384),
+    (325, 396), (344, 404), (364, 409), (384, 411), (404, 410),
+    (264, 256), (259, 278), (258, 300), (261, 323), (268, 345),
+    (278, 366), (292, 385), (310, 401), (331, 413), (355, 421),
+)
+
+_PORES_SVG = "".join(
+    f'<circle cx="{420.0 + math.cos((math.pi * 2.0 * idx) / 12.0 + 0.15) * 107.0:.1f}" '
+    f'cy="{300.0 + math.sin((math.pi * 2.0 * idx) / 12.0 + 0.15) * 91.0:.1f}" '
+    'r="3.1" fill="var(--bg-surface, #FFFFFF)" stroke="currentColor" stroke-width="1.2" class="pointer-events-none" />'
+    for idx in range(12)
+)
+
+_RIBOSOMES_SVG = "".join(
+    f'<circle cx="{rx}" cy="{ry}" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" />'
+    for rx, ry in _RIBOSOME_COORDS
+)
+
+# Ordered top-to-bottom per side to match organelle Y coordinates with zero leader crossings.
+_CALLOUT_SPECS = (
+    ("cell-organelle-secreted", "Secreted Space", "left", 56, 255, 58),
+    ("cell-organelle-peroxisomes", "Peroxisomes", "left", 126, 355, 142),
+    ("cell-organelle-actin", "Actin Filaments", "left", 196, 290, 176),
+    ("cell-organelle-nucleoli", "Nucleoli", "left", 266, 390, 284),
+    ("cell-organelle-cell-junctions", "Cell Junctions", "left", 336, 219, 326),
+    ("cell-organelle-er", "Rough ER", "left", 406, 284, 386),
+    ("cell-organelle-lysosomes", "Lysosomes", "left", 476, 304, 434),
+    ("cell-organelle-plasma-membrane", "Plasma Membrane", "left", 546, 348, 514),
+    ("cell-organelle-cytosol", "Cytosol", "right", 66, 636, 114),
+    ("cell-organelle-mitochondria", "Mitochondria", "right", 144, 628, 190),
+    ("cell-organelle-centrosome", "Centrosome", "right", 222, 546, 206),
+    ("cell-organelle-microtubules", "Microtubules", "right", 300, 672, 260),
+    ("cell-organelle-golgi", "Golgi Apparatus", "right", 378, 624, 314),
+    ("cell-organelle-vesicles", "Vesicles", "right", 456, 696, 360),
+    ("cell-organelle-nucleoplasm", "Nucleoplasm", "right", 534, 484, 344),
+)
+
+_CALLOUT_TIER_STYLES = {
+    "Main": ("var(--text-teal, #0F766E)", "1.8", " [MAIN]", "var(--text-teal, #0F766E)", _MAIN_COLOR, "none"),
+    "Additional": ("var(--text-indigo, #4F46E5)", "1.6", " [ADD]", "var(--text-indigo, #4F46E5)", _ADDITIONAL_COLOR, "none"),
+    "Not Detected": (
+        "var(--border-color, #E7E5E4)",
+        "1.1",
+        "",
+        "var(--text-primary, #1C1917)",
+        "var(--organelle-inactive-stroke, #787774)",
+        "3,2.5",
+    ),
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _load_cached_ontology() -> Dict[str, Dict[str, str]]:
+    try:
+        return json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Subcellular ontology file missing at {ONTOLOGY_PATH}") from exc
+
 
 def load_subcellular_ontology() -> Dict[str, Dict[str, str]]:
     """Load the subcellular compartment ontology mapping from references/."""
-    if not ONTOLOGY_PATH.exists():
-        raise FileNotFoundError(f"Subcellular ontology file missing at {ONTOLOGY_PATH}")
-    return json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8"))
+    return {k: dict(v) for k, v in _load_cached_ontology().items()}
 
 
 def _normalize_locations(val: Any) -> List[str]:
@@ -47,7 +113,7 @@ def _normalize_locations(val: Any) -> List[str]:
     if isinstance(val, list):
         return [str(s).strip() for s in val if str(s).strip()]
     if isinstance(val, str) and val.strip():
-        return [s.strip() for s in re.split(r"[;,]", val) if s.strip()]
+        return [s.strip() for s in _SPLIT_RE.split(val) if s.strip()]
     return []
 
 
@@ -58,7 +124,7 @@ def enrich_subcellular_data(
     """Match detected main and additional subcellular locations against GO and SVG ontology."""
     if not isinstance(raw_data, dict):
         raise ValueError("Subcellular input must be a JSON object.")
-    ont = load_subcellular_ontology() if ontology is None else ontology
+    ont = _load_cached_ontology() if ontology is None else ontology
     ont_case_map = {k.lower(): (k, v) for k, v in ont.items()}
 
     main_locs = _normalize_locations(raw_data.get("main_locations") or raw_data.get("Subcellular main location") or [])
@@ -77,40 +143,39 @@ def enrich_subcellular_data(
 
     annotations: List[Dict[str, Any]] = []
     active_ids: List[str] = []
-    main_set = {m.strip().lower() for m in main_locs}
+    seen_svg_ids: set[str] = set()
+    main_set = {m.lower() for m in main_locs}
 
     for loc in all_locs:
-        loc_key = loc.strip().lower()
+        loc_key = loc.lower()
         loc_type = "Main" if loc_key in main_set else "Additional"
-        semantic_color = "#0D9488" if loc_type == "Main" else "#4F46E5"
+        semantic_color = _MAIN_COLOR if loc_type == "Main" else _ADDITIONAL_COLOR
         if loc_key in ont_case_map:
             canonical_name, meta = ont_case_map[loc_key]
             svg_id = meta.get("svg_element_id", "cell-organelle-generic")
-            if svg_id not in active_ids:
-                active_ids.append(svg_id)
-            annotations.append({
-                "name": canonical_name,
-                "localization_type": loc_type,
-                "go_id": meta.get("go_id", "GO:0005575"),
-                "category": meta.get("category", "Cellular Component"),
-                "svg_element_id": svg_id,
-                "color": semantic_color,
-                "description": meta.get("description", "Eukaryotic subcellular compartment."),
-            })
+            go_id = meta.get("go_id", "GO:0005575")
+            category = meta.get("category", "Cellular Component")
+            description = meta.get("description", "Eukaryotic subcellular compartment.")
         else:
-            safe_slug = re.sub(r"[^a-z0-9_-]", "-", loc_key).strip("-") or "generic"
+            canonical_name = loc
+            safe_slug = _SLUG_RE.sub("-", loc_key).strip("-") or "generic"
             svg_id = f"cell-organelle-{safe_slug}"
-            if svg_id not in active_ids:
-                active_ids.append(svg_id)
-            annotations.append({
-                "name": loc,
-                "localization_type": loc_type,
-                "go_id": "GO:0005575",
-                "category": "Other / Unclassified",
-                "svg_element_id": svg_id,
-                "color": semantic_color,
-                "description": "Subcellular compartment annotated by the Human Protein Atlas.",
-            })
+            go_id = "GO:0005575"
+            category = "Other / Unclassified"
+            description = "Subcellular compartment annotated by the Human Protein Atlas."
+
+        if svg_id not in seen_svg_ids:
+            seen_svg_ids.add(svg_id)
+            active_ids.append(svg_id)
+        annotations.append({
+            "name": canonical_name,
+            "localization_type": loc_type,
+            "go_id": go_id,
+            "category": category,
+            "svg_element_id": svg_id,
+            "color": semantic_color,
+            "description": description,
+        })
 
     rna_agreement = raw_data.get("RNA_protein_agreement")
     rel_from_agreement = rna_agreement.get("reliability") if isinstance(rna_agreement, dict) else None
@@ -120,12 +185,106 @@ def enrich_subcellular_data(
         "ensembl_id": raw_data.get("ensembl_id") or raw_data.get("Ensembl", ""),
         "gene_symbol": raw_data.get("gene_symbol") or raw_data.get("Gene", ""),
         "reliability": reliability,
-        "main_locations": list(main_locs),
-        "additional_locations": list(add_locs),
-        "locations_all": list(all_locs),
+        "main_locations": main_locs,
+        "additional_locations": add_locs,
+        "locations_all": all_locs,
         "active_organelle_ids": active_ids,
         "annotations": annotations,
     }
+
+
+def _organelle_style_attrs(
+    svg_id: str,
+    default_name: str,
+    meta_by_svg_id: Dict[str, Dict[str, str]],
+    active_by_svg_id: Dict[str, Dict[str, Any]],
+    is_stroke_only: bool = False,
+) -> str:
+    meta = meta_by_svg_id.get(svg_id)
+    go_id = meta["go_id"] if meta else "GO:0005575"
+    desc = meta["description"] if meta else "Eukaryotic cellular organelle."
+    color = meta["color"] if meta else _MAIN_COLOR
+
+    ann = active_by_svg_id.get(svg_id)
+    if ann is not None:
+        loc_type = ann["localization_type"]
+        if loc_type == "Main":
+            fill_val = "none" if is_stroke_only else "url(#subcell-main-grad)"
+            cls = "organelle-node organelle-active-main"
+            stroke_attr = (
+                f'fill="{fill_val}" fill-opacity="0.82" stroke="{_MAIN_COLOR}" '
+                'stroke-width="2.4" filter="url(#subcell-active-glow)"'
+            )
+        else:
+            fill_val = "none" if is_stroke_only else "url(#subcell-add-grad)"
+            cls = "organelle-node organelle-active-additional"
+            stroke_attr = (
+                f'fill="{fill_val}" fill-opacity="0.62" stroke="{_ADDITIONAL_COLOR}" '
+                'stroke-width="2.1" stroke-dasharray="6,3.5" filter="url(#subcell-active-glow)"'
+            )
+    else:
+        loc_type = "Not Detected"
+        cls = "organelle-node organelle-inactive"
+        fill_val = "none" if is_stroke_only else "url(#subcell-inactive-grad)"
+        stroke_attr = (
+            f'fill="{fill_val}" fill-opacity="0.52" '
+            'stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35"'
+        )
+
+    safe_id = html.escape(str(svg_id), quote=True)
+    safe_name = html.escape(str(default_name), quote=True)
+    safe_go = html.escape(str(go_id), quote=True)
+    safe_type = html.escape(str(loc_type), quote=True)
+    safe_color = html.escape(str(color), quote=True)
+    safe_desc = html.escape(str(desc), quote=True)
+    aria_lbl = f"{safe_name} ({safe_go}) [{safe_type.upper()}]"
+    return (
+        f'id="{safe_id}" class="{cls}" tabindex="0" role="button" aria-label="{aria_lbl}" {stroke_attr} '
+        f'data-name="{safe_name}" data-go="{safe_go}" '
+        f'data-type="{safe_type}" data-color="{safe_color}" data-description="{safe_desc}"'
+    )
+
+
+def _render_callout_svg(
+    svg_id: str,
+    label: str,
+    side: str,
+    y: int,
+    anchor_x: int,
+    anchor_y: int,
+    meta_by_svg_id: Dict[str, Dict[str, str]],
+    active_by_svg_id: Dict[str, Dict[str, Any]],
+) -> str:
+    meta = meta_by_svg_id.get(svg_id)
+    go_id = html.escape(str(meta["go_id"] if meta else "GO:0005575"), quote=True)
+    safe_id = html.escape(svg_id, quote=True)
+    safe_lbl = html.escape(label, quote=True)
+    ann = active_by_svg_id.get(svg_id)
+    tier = "Not Detected" if ann is None else ("Main" if ann.get("localization_type") == "Main" else "Additional")
+    pill_stroke, pill_sw, badge_txt, lbl_color, dot_color, dash_attr = _CALLOUT_TIER_STYLES[tier]
+
+    pill_w = 166
+    pill_h = 34
+    pill_x = 12 if side == "left" else (960 - 12 - pill_w)
+    pill_y = y - pill_h // 2
+    edge_x = pill_x + pill_w if side == "left" else pill_x
+    elbow_x = edge_x + 22 if side == "left" else edge_x - 22
+    text_x = pill_x + 10
+
+    return (
+        f'<g class="subcell-callout cursor-pointer" data-callout-for="{safe_id}">'
+        f'<polyline points="{edge_x},{y} {elbow_x},{y} {anchor_x},{anchor_y}" '
+        f'fill="none" stroke="{pill_stroke}" stroke-width="1.2" stroke-opacity="0.72" '
+        f'stroke-dasharray="{dash_attr}" class="pointer-events-none" />'
+        f'<circle cx="{anchor_x}" cy="{anchor_y}" r="3.2" fill="{dot_color}" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" />'
+        f'<rect class="callout-pill-bg" x="{pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" rx="6" '
+        f'fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="{pill_stroke}" stroke-width="{pill_sw}" />'
+        f'<text class="callout-title" x="{text_x}" y="{y - 1}" font-family="var(--font-sans, \'DM Sans\', sans-serif)" '
+        f'font-size="10.5" font-weight="600" fill="{lbl_color}">{safe_lbl}{badge_txt}</text>'
+        f'<text class="subcell-go-sublabel" x="{text_x}" y="{y + 11}" font-family="var(--font-mono, \'IBM Plex Mono\', monospace)" '
+        f'font-size="8.8" fill="var(--text-secondary, #57534E)">{go_id}</text>'
+        f'</g>'
+    )
 
 
 def render_subcellular_svg(
@@ -133,7 +292,13 @@ def render_subcellular_svg(
     ontology: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     """Render a detailed, anatomical interactive SVG schematic of a human eukaryotic cell."""
-    ont = load_subcellular_ontology() if ontology is None else ontology
+    ont = _load_cached_ontology() if ontology is None else ontology
+    meta_by_svg_id: Dict[str, Dict[str, str]] = {}
+    for entry in ont.values():
+        el_id = entry.get("svg_element_id")
+        if el_id:
+            meta_by_svg_id.setdefault(el_id, entry)
+
     active_by_svg_id: Dict[str, Dict[str, Any]] = {}
     for ann in enriched.get("annotations", []):
         if not isinstance(ann, dict):
@@ -149,154 +314,14 @@ def render_subcellular_svg(
             active_by_svg_id[svg_id] = ann
 
     def style_attrs(svg_id: str, default_name: str, is_stroke_only: bool = False) -> str:
-        meta = next((v for k, v in ont.items() if v.get("svg_element_id") == svg_id), None)
-        go_id = meta["go_id"] if meta else "GO:0005575"
-        desc = meta["description"] if meta else "Eukaryotic cellular organelle."
-        color = meta["color"] if meta else "#0D9488"
+        return _organelle_style_attrs(svg_id, default_name, meta_by_svg_id, active_by_svg_id, is_stroke_only)
 
-        if svg_id in active_by_svg_id:
-            ann = active_by_svg_id[svg_id]
-            loc_type = ann["localization_type"]
-            if loc_type == "Main":
-                fill_val = "none" if is_stroke_only else "url(#subcell-main-grad)"
-                cls = "organelle-node organelle-active-main"
-                stroke_attr = (
-                    f'fill="{fill_val}" fill-opacity="0.82" stroke="#0D9488" '
-                    'stroke-width="2.4" filter="url(#subcell-active-glow)"'
-                )
-            else:
-                fill_val = "none" if is_stroke_only else "url(#subcell-add-grad)"
-                cls = "organelle-node organelle-active-additional"
-                stroke_attr = (
-                    f'fill="{fill_val}" fill-opacity="0.62" stroke="#4F46E5" '
-                    'stroke-width="2.1" stroke-dasharray="6,3.5" filter="url(#subcell-active-glow)"'
-                )
-        else:
-            loc_type = "Not Detected"
-            cls = "organelle-node organelle-inactive"
-            fill_val = "none" if is_stroke_only else "url(#subcell-inactive-grad)"
-            stroke_attr = (
-                f'fill="{fill_val}" fill-opacity="0.52" '
-                'stroke="var(--organelle-inactive-stroke, #787774)" stroke-width="1.35"'
-            )
-
-        safe_id = html.escape(str(svg_id), quote=True)
-        safe_name = html.escape(str(default_name), quote=True)
-        safe_go = html.escape(str(go_id), quote=True)
-        safe_type = html.escape(str(loc_type), quote=True)
-        safe_color = html.escape(str(color), quote=True)
-        safe_desc = html.escape(str(desc), quote=True)
-        aria_lbl = f"{safe_name} ({safe_go}) [{safe_type.upper()}]"
-        return (
-            f'id="{safe_id}" class="{cls}" tabindex="0" role="button" aria-label="{aria_lbl}" {stroke_attr} '
-            f'data-name="{safe_name}" data-go="{safe_go}" '
-            f'data-type="{safe_type}" data-color="{safe_color}" data-description="{safe_desc}"'
-        )
-
-    def build_callout(
-        svg_id: str,
-        label: str,
-        side: str,
-        y: int,
-        anchor_x: int,
-        anchor_y: int,
-    ) -> str:
-        meta = next((v for k, v in ont.items() if v.get("svg_element_id") == svg_id), None)
-        go_id = html.escape(str(meta["go_id"] if meta else "GO:0005575"), quote=True)
-        safe_id = html.escape(svg_id, quote=True)
-        safe_lbl = html.escape(label, quote=True)
-        ann = active_by_svg_id.get(svg_id)
-        is_main = bool(ann and ann.get("localization_type") == "Main")
-        is_add = bool(ann and ann.get("localization_type") != "Main")
-
-        if is_main:
-            pill_stroke = "var(--text-teal, #0F766E)"
-            pill_sw = "1.8"
-            badge_txt = " [MAIN]"
-            lbl_color = "var(--text-teal, #0F766E)"
-            dot_color = "#0D9488"
-        elif is_add:
-            pill_stroke = "var(--text-indigo, #4F46E5)"
-            pill_sw = "1.6"
-            badge_txt = " [ADD]"
-            lbl_color = "var(--text-indigo, #4F46E5)"
-            dot_color = "#4F46E5"
-        else:
-            pill_stroke = "var(--border-color, #E7E5E4)"
-            pill_sw = "1.1"
-            badge_txt = ""
-            lbl_color = "var(--text-primary, #1C1917)"
-            dot_color = "var(--organelle-inactive-stroke, #787774)"
-
-        pill_w = 166
-        pill_h = 34
-        pill_x = 12 if side == "left" else (960 - 12 - pill_w)
-        pill_y = y - pill_h // 2
-        edge_x = pill_x + pill_w if side == "left" else pill_x
-        elbow_x = edge_x + 22 if side == "left" else edge_x - 22
-        text_x = pill_x + 10
-
-        return (
-            f'<g class="subcell-callout cursor-pointer" data-callout-for="{safe_id}">'
-            f'<polyline points="{edge_x},{y} {elbow_x},{y} {anchor_x},{anchor_y}" '
-            f'fill="none" stroke="{pill_stroke}" stroke-width="1.2" stroke-opacity="0.72" '
-            f'stroke-dasharray="{"none" if (is_main or is_add) else "3,2.5"}" class="pointer-events-none" />'
-            f'<circle cx="{anchor_x}" cy="{anchor_y}" r="3.2" fill="{dot_color}" stroke="var(--bg-surface, #FFFFFF)" stroke-width="1.2" class="pointer-events-none" />'
-            f'<rect class="callout-pill-bg" x="{pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" rx="6" '
-            f'fill="var(--bg-surface, #FFFFFF)" fill-opacity="0.94" stroke="{pill_stroke}" stroke-width="{pill_sw}" />'
-            f'<text class="callout-title" x="{text_x}" y="{y - 1}" font-family="var(--font-sans, \'DM Sans\', sans-serif)" '
-            f'font-size="10.5" font-weight="600" fill="{lbl_color}">{safe_lbl}{badge_txt}</text>'
-            f'<text class="subcell-go-sublabel" x="{text_x}" y="{y + 11}" font-family="var(--font-mono, \'IBM Plex Mono\', monospace)" '
-            f'font-size="8.8" fill="var(--text-secondary, #57534E)">{go_id}</text>'
-            f'</g>'
-        )
-
-    # Nuclear pore rosettes around double nuclear envelope (cx=420, cy=300, rx=108, ry=92)
-    import math as _math
-
-    pore_elements: List[str] = []
-    for p_idx in range(12):
-        ang = (_math.pi * 2.0 * p_idx) / 12.0 + 0.15
-        px = 420.0 + _math.cos(ang) * 107.0
-        py = 300.0 + _math.sin(ang) * 91.0
-        pore_elements.append(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.1" fill="var(--bg-surface, #FFFFFF)" '
-            'stroke="currentColor" stroke-width="1.2" class="pointer-events-none" />'
-        )
-    pores_svg = "".join(pore_elements)
-
-    # Rough ER ribosome beads tracing the outer rough ER membrane curves
-    ribo_coords = [
-        (292, 224), (284, 240), (278, 258), (274, 276), (273, 295),
-        (275, 314), (279, 333), (286, 352), (296, 369), (309, 384),
-        (325, 396), (344, 404), (364, 409), (384, 411), (404, 410),
-        (264, 256), (259, 278), (258, 300), (261, 323), (268, 345),
-        (278, 366), (292, 385), (310, 401), (331, 413), (355, 421),
-    ]
-    ribosomes_svg = "".join(
-        f'<circle cx="{rx}" cy="{ry}" r="1.8" fill="currentColor" fill-opacity="0.72" class="pointer-events-none" />'
-        for rx, ry in ribo_coords
+    callouts_svg = "\n".join(
+        _render_callout_svg(*spec, meta_by_svg_id=meta_by_svg_id, active_by_svg_id=active_by_svg_id)
+        for spec in _CALLOUT_SPECS
     )
-
-    callouts_svg = "\n".join([
-        # Left margin callouts (ordered top-to-bottom to match organelle Y, zero crossings)
-        build_callout("cell-organelle-secreted", "Secreted Space", "left", 56, 255, 58),
-        build_callout("cell-organelle-peroxisomes", "Peroxisomes", "left", 126, 355, 142),
-        build_callout("cell-organelle-actin", "Actin Filaments", "left", 196, 290, 176),
-        build_callout("cell-organelle-nucleoli", "Nucleoli", "left", 266, 390, 284),
-        build_callout("cell-organelle-cell-junctions", "Cell Junctions", "left", 336, 219, 326),
-        build_callout("cell-organelle-er", "Rough ER", "left", 406, 284, 386),
-        build_callout("cell-organelle-lysosomes", "Lysosomes", "left", 476, 304, 434),
-        build_callout("cell-organelle-plasma-membrane", "Plasma Membrane", "left", 546, 348, 514),
-        # Right margin callouts (ordered top-to-bottom to match organelle Y, zero crossings)
-        build_callout("cell-organelle-cytosol", "Cytosol", "right", 66, 636, 114),
-        build_callout("cell-organelle-mitochondria", "Mitochondria", "right", 144, 628, 190),
-        build_callout("cell-organelle-centrosome", "Centrosome", "right", 222, 546, 206),
-        build_callout("cell-organelle-microtubules", "Microtubules", "right", 300, 672, 260),
-        build_callout("cell-organelle-golgi", "Golgi Apparatus", "right", 378, 624, 314),
-        build_callout("cell-organelle-vesicles", "Vesicles", "right", 456, 696, 360),
-        build_callout("cell-organelle-nucleoplasm", "Nucleoplasm", "right", 534, 484, 344),
-    ])
+    pores_svg = _PORES_SVG
+    ribosomes_svg = _RIBOSOMES_SVG
 
     svg = f"""<div class="subcellular-schematic-wrapper relative w-full">
   <svg id="hpa-subcellular-schematic-svg" viewBox="0 0 960 600" class="w-full h-auto select-none block" role="img" aria-label="Interactive Human Eukaryotic Cell Organelle Schematic">
@@ -540,11 +565,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         args = parser.parse_args(argv)
         in_path = Path(args.input_json)
-        if not in_path.exists():
-            raise FileNotFoundError(f"Input JSON file not found: {in_path}")
-
-        raw_data = json.loads(in_path.read_text(encoding="utf-8-sig"))
-        ontology = load_subcellular_ontology()
+        try:
+            raw_data = json.loads(in_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Input JSON file not found: {in_path}") from exc
+        ontology = _load_cached_ontology()
         enriched = enrich_subcellular_data(raw_data, ontology=ontology)
         svg_html = render_subcellular_svg(enriched, ontology=ontology)
 

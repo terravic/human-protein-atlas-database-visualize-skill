@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import html
 import json
 import logging
@@ -44,6 +45,26 @@ LEVEL_TO_SCORE: Dict[str, int] = {
     "not detected": 0,
 }
 
+SCORE_TO_LEVEL: Dict[int, str] = {
+    3: "High",
+    2: "Medium",
+    1: "Low",
+    0: "Not detected",
+}
+
+TEXT_VAR_BY_COLOR: Dict[str, str] = {
+    "#E11D48": "var(--text-rose, #BE123C)",
+    "#4F46E5": "var(--text-indigo, #4F46E5)",
+    "#0D9488": "var(--text-teal, #0F766E)",
+    "#787774": "var(--text-secondary, #57534E)",
+}
+
+BADGE_BG_BY_SCORE: Dict[int, str] = {
+    3: "var(--badge-high-bg, #E11D48)",
+    2: "var(--badge-med-bg, #4F46E5)",
+    1: "var(--badge-low-bg, #0F766E)",
+}
+
 # Heatmap concentration color transition:
 # Surface Background (Not detected) -> Vibrant Teal (#0D9488) -> Vivid Indigo (#4F46E5) -> Deep Rose (#E11D48)
 BADGE_COLORS: Dict[str, str] = {
@@ -67,11 +88,54 @@ CANONICAL_ORGAN_SYSTEMS: List[str] = [
 ]
 
 
+@functools.lru_cache(maxsize=1)
+def _load_cached_tissue_mapping() -> tuple[Dict[str, Dict[str, str]], Dict[str, Dict[str, str]]]:
+    try:
+        mapping = json.loads(MAPPING_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Tissue organ mapping file not found: {MAPPING_PATH}") from exc
+    return mapping, {k.lower(): v for k, v in mapping.items()}
+
+
 def load_tissue_mapping() -> Dict[str, Dict[str, str]]:
     """Load standardized tissue-to-organ-system ontology from references/."""
-    if not MAPPING_PATH.exists():
-        raise FileNotFoundError(f"Tissue organ mapping file not found: {MAPPING_PATH}")
-    return json.loads(MAPPING_PATH.read_text(encoding="utf-8"))
+    return {k: dict(v) for k, v in _load_cached_tissue_mapping()[0].items()}
+
+
+def _system_color_for_score(mean_score: float) -> str:
+    if mean_score >= 2.2:
+        return "#E11D48"
+    if mean_score >= 1.5:
+        return "#4F46E5"
+    if mean_score >= 0.5:
+        return "#0D9488"
+    return "#787774"
+
+
+def _render_tissue_row(tissue: Dict[str, Any]) -> str:
+    t_name = html.escape(str(tissue["tissue"]), quote=True)
+    u_id = html.escape(str(tissue["uberon_id"]), quote=True)
+    c_type = html.escape(str(tissue["cell_type"]), quote=True)
+    lvl = html.escape(str(tissue["level"]), quote=True)
+    scr = int(tissue["score"])
+    if scr == 0:
+        badge_html = (
+            f'<span class="px-2 py-0.5 rounded font-mono text-xs" '
+            f'style="border: 1px solid var(--control-border, #76726D); color: var(--text-secondary, #57534E);">'
+            f'[{lvl.upper()}] ({scr})</span>'
+        )
+    else:
+        badge_bg = BADGE_BG_BY_SCORE.get(scr, "var(--badge-low-bg, #0F766E)")
+        badge_html = (
+            f'<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs" '
+            f'style="background-color:{badge_bg}; color:#FFFFFF;">[{lvl.upper()}] ({scr})</span>'
+        )
+    return (
+        f'<div class="flex items-center justify-between py-2 border-b text-xs" style="border-color: var(--border-color);">'
+        f'<div><span class="font-semibold capitalize">{t_name}</span> '
+        f'<span class="font-mono" style="color: var(--text-secondary);">({u_id}, {c_type})</span></div>'
+        f'{badge_html}</div>'
+    )
 
 
 def analyze_tissue_ihc(
@@ -81,8 +145,10 @@ def analyze_tissue_ihc(
     """Group normal human tissues into 10 organ systems and compute quantitative IHC scores."""
     if not isinstance(raw_ihc, dict):
         raise ValueError("Tissue IHC input must be a JSON object.")
-    organ_map = load_tissue_mapping() if mapping is None else mapping
-    organ_map_lower = {k.lower(): v for k, v in organ_map.items()}
+    if mapping is None:
+        organ_map_lower = _load_cached_tissue_mapping()[1]
+    else:
+        organ_map_lower = {k.lower(): v for k, v in mapping.items()}
 
     tissues_list = raw_ihc.get("tissues", [])
     if not isinstance(tissues_list, list):
@@ -98,12 +164,7 @@ def analyze_tissue_ihc(
             continue
         raw_level = str(entry.get("level", "Not detected")).strip()
         score = LEVEL_TO_SCORE.get(raw_level.lower(), 0)
-        canonical_level = (
-            "High" if score == 3 else
-            "Medium" if score == 2 else
-            "Low" if score == 1 else
-            "Not detected"
-        )
+        canonical_level = SCORE_TO_LEVEL[score]
         t_key = tissue_name.lower()
         existing = deduped.get(t_key)
         if existing is None or score > existing["score"]:
@@ -157,14 +218,7 @@ def analyze_tissue_ihc(
         non_empty_systems[sys_name] = items_sorted
         mean_score = round(sum(float(i["score"]) for i in items_sorted) / len(items_sorted), 2)
         max_score = max(i["score"] for i in items_sorted)
-        if mean_score >= 2.2:
-            sys_color = "#E11D48"
-        elif mean_score >= 1.5:
-            sys_color = "#4F46E5"
-        elif mean_score >= 0.5:
-            sys_color = "#0D9488"
-        else:
-            sys_color = "#787774"
+        sys_color = _system_color_for_score(mean_score)
         organ_system_metrics[sys_name] = {
             "organ_system": sys_name,
             "tissue_count": len(items_sorted),
@@ -199,18 +253,6 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
     organ_systems = summary.get("organ_systems", {})
     ranked_meta = summary.get("ranked_organ_systems", [])
 
-    text_var_by_color = {
-        "#E11D48": "var(--text-rose, #BE123C)",
-        "#4F46E5": "var(--text-indigo, #4F46E5)",
-        "#0D9488": "var(--text-teal, #0F766E)",
-        "#787774": "var(--text-secondary, #57534E)",
-    }
-    badge_bg_by_score = {
-        3: "var(--badge-high-bg, #E11D48)",
-        2: "var(--badge-med-bg, #4F46E5)",
-        1: "var(--badge-low-bg, #0F766E)",
-    }
-
     for sys_meta in ranked_meta:
         sys_name = sys_meta["organ_system"]
         raw_score = sys_meta.get("organ_score", 0.0)
@@ -221,35 +263,10 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
             raise ValueError("organ_score must be a finite number.")
         raw_color = str(sys_meta.get("system_color", "#787774")).strip()
         sys_color = raw_color if SAFE_HEX_COLOR_RE.match(raw_color) else "#787774"
-        sys_text_color = text_var_by_color.get(sys_color, "var(--text-teal, #0F766E)")
+        sys_text_color = TEXT_VAR_BY_COLOR.get(sys_color, "var(--text-teal, #0F766E)")
         tissues = organ_systems.get(sys_name, [])
         pct = max(0, min(100, int(round((organ_score / 3.0) * 100))))
-
-        rows: List[str] = []
-        for t in tissues:
-            t_name = html.escape(str(t["tissue"]), quote=True)
-            u_id = html.escape(str(t["uberon_id"]), quote=True)
-            c_type = html.escape(str(t["cell_type"]), quote=True)
-            lvl = html.escape(str(t["level"]), quote=True)
-            scr = int(t["score"])
-            if scr == 0:
-                badge_html = (
-                    f'<span class="px-2 py-0.5 rounded font-mono text-xs" '
-                    f'style="border: 1px solid var(--control-border, #76726D); color: var(--text-secondary, #57534E);">'
-                    f'[{lvl.upper()}] ({scr})</span>'
-                )
-            else:
-                badge_bg = badge_bg_by_score.get(scr, "var(--badge-low-bg, #0F766E)")
-                badge_html = (
-                    f'<span class="px-2 py-0.5 rounded font-mono font-semibold text-xs" '
-                    f'style="background-color:{badge_bg}; color:#FFFFFF;">[{lvl.upper()}] ({scr})</span>'
-                )
-            rows.append(
-                f'<div class="flex items-center justify-between py-2 border-b text-xs" style="border-color: var(--border-color);">'
-                f'<div><span class="font-semibold capitalize">{t_name}</span> '
-                f'<span class="font-mono" style="color: var(--text-secondary);">({u_id}, {c_type})</span></div>'
-                f'{badge_html}</div>'
-            )
+        rows_html = "".join(_render_tissue_row(t) for t in tissues)
 
         cards_html.append(
             f'<div class="organ-system-card dashboard-card p-4">'
@@ -259,7 +276,7 @@ def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
             f'Mean Score: {organ_score:.2f} / 3.00</span></div>'
             f'<div class="w-full h-2 rounded overflow-hidden mb-3" style="background-color: var(--bg-page); border: 1px solid var(--border-color);">'
             f'<div class="h-full" style="width:{pct}%;background-color:{sys_color}"></div></div>'
-            f'<div>{"".join(rows)}</div>'
+            f'<div>{rows_html}</div>'
             f'</div>'
         )
 
@@ -286,10 +303,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         args = parser.parse_args(argv)
         in_path = Path(args.input_json)
-        if not in_path.exists():
-            raise FileNotFoundError(f"Input tissue IHC JSON file not found: {in_path}")
-
-        raw_ihc = json.loads(in_path.read_text(encoding="utf-8-sig"))
+        try:
+            raw_ihc = json.loads(in_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Input tissue IHC JSON file not found: {in_path}") from exc
         summary = analyze_tissue_ihc(raw_ihc)
         html_snippet = render_tissue_ihc_html(summary)
 
