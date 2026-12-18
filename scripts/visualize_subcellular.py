@@ -98,7 +98,7 @@ _CALLOUT_TIER_STYLES = {
 @functools.lru_cache(maxsize=1)
 def _load_cached_ontology() -> Dict[str, Dict[str, str]]:
     try:
-        return json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8"))
+        return json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"Subcellular ontology file missing at {ONTOLOGY_PATH}") from exc
 
@@ -111,10 +111,19 @@ def load_subcellular_ontology() -> Dict[str, Dict[str, str]]:
 def _normalize_locations(val: Any) -> List[str]:
     """Normalize subcellular location list or semicolon/comma-delimited string."""
     if isinstance(val, list):
-        return [str(s).strip() for s in val if str(s).strip()]
-    if isinstance(val, str) and val.strip():
-        return [s.strip() for s in _SPLIT_RE.split(val) if s.strip()]
-    return []
+        raw_items = [str(s).strip() for s in val if s is not None and str(s).strip()]
+    elif isinstance(val, str) and val.strip():
+        raw_items = [s.strip() for s in _SPLIT_RE.split(val) if s.strip()]
+    else:
+        return []
+    seen: set[str] = set()
+    deduped: List[str] = []
+    for item in raw_items:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
 
 
 def enrich_subcellular_data(
@@ -130,12 +139,10 @@ def enrich_subcellular_data(
     main_locs = _normalize_locations(raw_data.get("main_locations") or raw_data.get("Subcellular main location") or [])
     add_locs = _normalize_locations(raw_data.get("additional_locations") or raw_data.get("Subcellular additional location") or [])
     raw_all_locs = _normalize_locations(raw_data.get("locations_all") or raw_data.get("Subcellular location") or [])
-    if not raw_all_locs:
-        raw_all_locs = main_locs + add_locs
 
     seen_keys: set[str] = set()
     all_locs: List[str] = []
-    for loc in raw_all_locs:
+    for loc in (*raw_all_locs, *main_locs, *add_locs):
         loc_key = loc.lower()
         if loc_key not in seen_keys:
             seen_keys.add(loc_key)
@@ -200,10 +207,10 @@ def _organelle_style_attrs(
     active_by_svg_id: Dict[str, Dict[str, Any]],
     is_stroke_only: bool = False,
 ) -> str:
-    meta = meta_by_svg_id.get(svg_id)
-    go_id = meta["go_id"] if meta else "GO:0005575"
-    desc = meta["description"] if meta else "Eukaryotic cellular organelle."
-    color = meta["color"] if meta else _MAIN_COLOR
+    meta = meta_by_svg_id.get(svg_id) or {}
+    go_id = meta.get("go_id") or "GO:0005575"
+    desc = meta.get("description") or "Eukaryotic cellular organelle."
+    color = meta.get("color") or _MAIN_COLOR
 
     ann = active_by_svg_id.get(svg_id)
     if ann is not None:
@@ -255,8 +262,8 @@ def _render_callout_svg(
     meta_by_svg_id: Dict[str, Dict[str, str]],
     active_by_svg_id: Dict[str, Dict[str, Any]],
 ) -> str:
-    meta = meta_by_svg_id.get(svg_id)
-    go_id = html.escape(str(meta["go_id"] if meta else "GO:0005575"), quote=True)
+    meta = meta_by_svg_id.get(svg_id) or {}
+    go_id = html.escape(str(meta.get("go_id") or "GO:0005575"), quote=True)
     safe_id = html.escape(svg_id, quote=True)
     safe_lbl = html.escape(label, quote=True)
     ann = active_by_svg_id.get(svg_id)
@@ -292,15 +299,25 @@ def render_subcellular_svg(
     ontology: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     """Render a detailed, anatomical interactive SVG schematic of a human eukaryotic cell."""
+    if not isinstance(enriched, dict):
+        raise ValueError("Enriched subcellular input must be a JSON object.")
     ont = _load_cached_ontology() if ontology is None else ontology
     meta_by_svg_id: Dict[str, Dict[str, str]] = {}
     for entry in ont.values():
+        if not isinstance(entry, dict):
+            continue
         el_id = entry.get("svg_element_id")
         if el_id:
             meta_by_svg_id.setdefault(el_id, entry)
 
+    raw_annotations = enriched.get("annotations")
+    if raw_annotations is None:
+        raw_annotations = []
+    if not isinstance(raw_annotations, list):
+        raise ValueError("Subcellular 'annotations' field must be a list.")
+
     active_by_svg_id: Dict[str, Dict[str, Any]] = {}
-    for ann in enriched.get("annotations", []):
+    for ann in raw_annotations:
         if not isinstance(ann, dict):
             continue
         svg_id = ann.get("svg_element_id")

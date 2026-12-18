@@ -129,7 +129,7 @@ def _run_dashboard_js_harness(
         f"vm.runInContext({json.dumps(scripts[0])}, ctx);\n"
         f"{assertions_js}\n"
     )
-    proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
+    proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, encoding="utf-8", check=False)
     test_case.assertEqual(proc.returncode, 0, f"Node harness tests failed: {proc.stderr}")
 
 
@@ -180,6 +180,8 @@ class TestSecurityControls(unittest.TestCase):
             "http://www.proteinatlas.org/ENSG00000141510.xml",
             "https://example.org/ENSG00000141510.xml",
             "https://proteinatlas.org.evil.example/ENSG00000141510.xml",
+            "https://www.proteinatlas.org:8443/ENSG00000141510.xml",
+            "https://user:pass@www.proteinatlas.org/ENSG00000141510.xml",
             "file:///etc/passwd",
         ]
         for bad_url in disallowed_urls:
@@ -279,14 +281,26 @@ class TestSecurityControls(unittest.TestCase):
             "assert.strictEqual(ctx.validateDashboardPayload(badProto), false);\n"
             "const deepProto = JSON.parse('{\"gene_symbol\":\"TP53\",\"ensembl_id\":\"ENSG00000141510\",\"tissue_ihc_summary\":{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{\"__proto__\":{\"polluted\":true}}}}}}}}}}}');\n"
             "assert.strictEqual(ctx.validateDashboardPayload(deepProto), false);\n"
-            # Schema shape parity
+            # Schema shape parity (bounds, non-object arrays, BOM upload, stale hover/caption reset, aria-pressed)
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{}}), true);\n"
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG1',tissue_ihc_summary:{}}), false);\n"
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:[]}), false);\n"
             "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{},subcellular_summary:{main_locations:'str'}}), false);\n"
-            # Multi-tab DOM binding on profile switch (TP53 -> ERBB2)
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{organ_systems:{Digestive:[null]}}}), false);\n"
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{},concordance_summary:{concordance_score:1.5}}), false);\n"
+            "assert.strictEqual(ctx.validateDashboardPayload({gene_symbol:'TP53',ensembl_id:'ENSG00000141510',tissue_ihc_summary:{},concordance_summary:{tissue_points:[null]}}), false);\n"
+            # Multi-tab DOM binding on profile switch (TP53 -> ERBB2), including stale hover/caption reset & aria-pressed
+            "vm.runInContext(`nodeMapState.hoverSystem = 'Digestive'; scatterState.hoverIdx = 2; physicsState.mode = 'NETWORK';`, ctx);\n"
             "ctx.switchGeneProfile('ERBB2');\n"
             "assert.strictEqual(getEl('profile-selector').value, 'ERBB2');\n"
+            "assert.strictEqual(vm.runInContext('nodeMapState.hoverSystem', ctx), null);\n"
+            "assert.strictEqual(vm.runInContext('scatterState.hoverIdx', ctx), -1);\n"
+            "assert.ok(getEl('nodemap-summary-desc').textContent.includes('ERBB2'), 'Node map description must update to ERBB2');\n"
+            "assert.ok(getEl('viewport-3d-mode-caption').textContent.includes('10 Organ Hubs'), '3D network caption must update');\n"
+            "ctx.filterAnatomicalCards('HIGH');\n"
+            "assert.strictEqual(getEl('btn-anat-high').getAttribute('aria-pressed'), 'true');\n"
+            "assert.strictEqual(getEl('btn-anat-all').getAttribute('aria-pressed'), 'false');\n"
+            "ctx.filterAnatomicalCards('ALL');\n"
             "assert.ok(getEl('pathology-table-body').innerHTML.includes('Cervical cancer'), 'Pathology table must update to ERBB2');\n"
             "assert.ok(getEl('pathology-summary-desc').textContent.includes('Gene amplification'), 'Pathology desc must update to ERBB2');\n"
             "assert.ok(getEl('go-annotation-tbody').innerHTML.includes('Plasma membrane'), 'GO table must update to ERBB2');\n"
@@ -296,6 +310,17 @@ class TestSecurityControls(unittest.TestCase):
             "assert.strictEqual(orgPlasma.getAttribute('stroke-dasharray'), null);\n"
             "assert.strictEqual(orgCytosol.getAttribute('aria-label'), 'Cytosol (GO:0005829) [ADDITIONAL]');\n"
             "assert.strictEqual(orgCytosol.getAttribute('stroke-dasharray'), '6,3.5');\n"
+            # BOM JSON upload and missing-RNA non-fabrication in 3D network scene
+            "ctx.FileReader = class { readAsText(f) { this.onload({ target: { result: '\\uFEFF' + f._text } }); } };\n"
+            "const customPayload = { gene_symbol: 'BRCA1', ensembl_id: 'ENSG00000012048', tissue_ihc_summary: { total_tissues_profiled: 1, organ_systems: { Digestive: [{ tissue: 'liver', level: 'High', score: 3 }] } }, concordance_summary: { concordance_score: 0.0, tissue_points: [] } };\n"
+            "const fakeInput = { files: [{ size: 128, _text: JSON.stringify(customPayload) }], value: 'brca1.json' };\n"
+            "ctx.handleCustomJsonUpload({ target: fakeInput });\n"
+            "assert.strictEqual(fakeInput.value, '', 'Upload input must reset so same file can be re-uploaded');\n"
+            "assert.strictEqual(getEl('hdr-gene-symbol').textContent, 'BRCA1');\n"
+            "const liverNode = vm.runInContext(`physicsState.nodes.find(n => n.name === 'liver')`, ctx);\n"
+            "assert.ok(liverNode && liverNode.metricSub.includes('N/A') && !liverNode.metricSub.includes('10.0 nTPM'), 'Missing RNA must not fabricate 10.0 nTPM');\n"
+            # Switch back to ERBB2 for CSV export check
+            "ctx.switchGeneProfile('ERBB2');\n"
             # Filtered CSV export respects #explorer-search
             "getEl('explorer-search').value = 'liver';\n"
             "ctx.exportTissueCsv();\n"
@@ -353,10 +378,18 @@ class TestSecurityControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hpa_cli.RateLimitedHttpClient(qps=bad_qps)
 
-        client = hpa_cli.RateLimitedHttpClient(qps=10.0)
-        handler_types = {type(h) for h in client._opener.handlers}
-        self.assertNotIn(urllib.request.ProxyHandler, handler_types)
-        self.assertNotIn(urllib.request.HTTPHandler, handler_types)
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}):
+            client = hpa_cli.RateLimitedHttpClient(qps=10.0)
+            handler_types = {type(h) for h in client._opener.handlers}
+            self.assertNotIn(urllib.request.ProxyHandler, handler_types)
+            self.assertNotIn(urllib.request.HTTPHandler, handler_types)
+
+        # UTF-8 BOM response decoding and HTTPError.close() cleanup
+        bom_resp = mock.MagicMock()
+        bom_resp.__enter__.return_value.read.return_value = b'\xef\xbb\xbf{"ok": true}'
+        with mock.patch.object(client, "_throttle"), \
+             mock.patch.object(client._opener, "open", return_value=bom_resp):
+            self.assertEqual(client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml"), '{"ok": true}')
 
         with self.assertRaises(ValueError):
             client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", retries=0)
@@ -366,12 +399,14 @@ class TestSecurityControls(unittest.TestCase):
         err_404 = urllib.error.HTTPError(
             "https://www.proteinatlas.org/ENSG00000141510.xml", 404, "Not Found", {}, None
         )
-        with mock.patch.object(client, "_throttle"), \
+        with mock.patch.object(err_404, "close") as mock_close_404, \
+             mock.patch.object(client, "_throttle"), \
              mock.patch.object(client._opener, "open", side_effect=err_404) as mock_open, \
              mock.patch("hpa_cli.time.sleep") as mock_sleep:
             with self.assertRaises(RuntimeError):
                 client.get_text("https://www.proteinatlas.org/ENSG00000141510.xml", retries=3)
             self.assertEqual(mock_open.call_count, 1)
+            mock_close_404.assert_called_once()
             mock_sleep.assert_not_called()
 
         err_500 = urllib.error.HTTPError(
@@ -386,23 +421,25 @@ class TestSecurityControls(unittest.TestCase):
             self.assertEqual(mock_sleep.call_args_list, [mock.call(0.5), mock.call(1.0)])
 
     def test_license_guard_stderr_only_and_readonly_fallback(self) -> None:
-        """License notice must print only to stderr and never crash on read-only workspaces."""
+        """License notice must print only to stderr and never crash on read-only workspaces (Linux, root CI, Windows)."""
         with tempfile.TemporaryDirectory() as tmpdir:
             ro_root = Path(tmpdir) / "ro_ws"
             ro_root.mkdir()
-            os.chmod(ro_root, 0o555)
             out_buf = io.StringIO()
             err_buf = io.StringIO()
-            try:
-                with mock.patch("hpa_cli.resolve_workspace_root", return_value=ro_root), \
-                     mock.patch("sys.stdout", out_buf), \
-                     mock.patch("sys.stderr", err_buf), \
-                     mock.patch("hpa_cli.Path.cwd", return_value=ro_root):
-                    hpa_cli.verify_license_guard()
-            finally:
-                os.chmod(ro_root, 0o755)
+            with mock.patch("hpa_cli.resolve_workspace_root", return_value=ro_root), \
+                 mock.patch("sys.stdout", out_buf), \
+                 mock.patch("sys.stderr", err_buf), \
+                 mock.patch("hpa_cli.Path.cwd", return_value=ro_root), \
+                 mock.patch.object(Path, "mkdir", side_effect=PermissionError("read-only filesystem")):
+                hpa_cli.verify_license_guard()
             self.assertEqual(out_buf.getvalue(), "", "License notice must not write to stdout")
             self.assertIn("NOTICE:", err_buf.getvalue())
+
+            # Explicit --update-root-dashboard must fail closed when target write fails
+            with mock.patch("run_pipeline._atomic_write_text", side_effect=PermissionError("read-only")):
+                with self.assertRaises(PermissionError):
+                    rp._sync_root_dashboards(ro_root, Path(tmpdir) / "out" / "dashboard.html", "<html></html>")
 
 
 class TestAccessibilityAndHygiene(unittest.TestCase):

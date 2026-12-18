@@ -94,14 +94,15 @@ def parse_rna_ntpm_map(atlas_entry: Dict[str, Any]) -> Dict[str, float]:
 
     ntpm_map: Dict[str, float] = {}
     for tissue_key, raw_val in raw_pairs:
-        if isinstance(raw_val, bool):
+        clean_key = tissue_key.strip().lower()
+        if not clean_key or isinstance(raw_val, bool):
             continue
         try:
             num = float(raw_val)
         except (TypeError, ValueError):
             continue
         if math.isfinite(num) and num >= 0.0:
-            ntpm_map[tissue_key.strip().lower()] = num
+            ntpm_map[clean_key] = num
     return ntpm_map
 
 
@@ -135,17 +136,27 @@ def evaluate_concordance(
     tissue_points: List[Dict[str, Any]] = []
     discordant_tissues: List[Dict[str, Any]] = []
 
+    deduped_tissues: Dict[str, tuple[str, str, int]] = {}
     for item in tissues:
         if not isinstance(item, dict):
             continue
-        t_name = str(item.get("tissue", "")).strip()
+        raw_tissue = item.get("tissue")
+        if raw_tissue is None:
+            continue
+        t_name = str(raw_tissue).strip()
         if not t_name:
             continue
         t_lower = t_name.lower()
         if t_lower not in ntpm_map:
             continue  # Exclude tissues lacking measured RNA nTPM from concordance scoring
-        level = str(item.get("level", "Not detected")).strip()
+        raw_lvl = item.get("level")
+        level = str(raw_lvl).strip() if raw_lvl is not None and str(raw_lvl).strip() else "Not detected"
         score = LEVEL_SCORES.get(level.lower(), 0)
+        existing = deduped_tissues.get(t_lower)
+        if existing is None or score > existing[2]:
+            deduped_tissues[t_lower] = (t_name, level, score)
+
+    for t_lower, (t_name, level, score) in deduped_tissues.items():
         ntpm = round(ntpm_map[t_lower], 2)
 
         quadrant, is_concordant = _QUADRANT_BY_HIGH_FLAGS[(score >= PROTEIN_HIGH_SCORE, ntpm >= RNA_HIGH_NTPM)]
@@ -193,17 +204,22 @@ def evaluate_concordance(
 
 def render_concordance_html(concordance: Dict[str, Any]) -> str:
     """Render a flat single-level bento 2x2 RNA-vs-Protein Concordance Quadrant summary block."""
+    if not isinstance(concordance, dict):
+        raise ValueError("concordance input must be a JSON object.")
     q_counts = concordance.get("quadrant_counts")
     if q_counts is None:
         q_counts = {}
     if not isinstance(q_counts, dict):
         raise ValueError("concordance 'quadrant_counts' must be a JSON object.")
     raw_score = concordance.get("concordance_score", 0.0)
-    if isinstance(raw_score, bool):
-        raise ValueError("concordance_score must be a finite number.")
-    score = float(raw_score)
-    if not math.isfinite(score):
-        raise ValueError("concordance_score must be a finite number.")
+    if isinstance(raw_score, bool) or raw_score is None:
+        raise ValueError("concordance_score must be a finite number in [0.0, 1.0].")
+    try:
+        score = float(raw_score)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("concordance_score must be a finite number in [0.0, 1.0].") from exc
+    if not math.isfinite(score) or not (0.0 <= score <= 1.0):
+        raise ValueError("concordance_score must be a finite number in [0.0, 1.0].")
 
     cls_label = html.escape(str(concordance.get("concordance_classification", "")), quote=True)
     rel = html.escape(str(concordance.get("reliability", "Approved")), quote=True)

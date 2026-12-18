@@ -136,8 +136,20 @@ def _split_list_field(value: Any) -> List[str]:
     if isinstance(value, str):
         return [s.strip() for s in _LIST_SPLIT_RE.split(value) if s.strip()]
     if isinstance(value, list):
-        return [str(s).strip() for s in value if str(s).strip()]
+        return [str(s).strip() for s in value if s is not None and str(s).strip()]
     return []
+
+
+def _safe_finite_float(value: Any, default: float) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, str) and not value.strip():
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
 
 
 def _normalize_pathology_summary(raw_cancer: Any) -> Dict[str, Any]:
@@ -182,6 +194,9 @@ def build_dashboard_payload(
     if concordance_data is not None and not isinstance(concordance_data, dict):
         raise ValueError("concordance_data must be a JSON object.")
 
+    if host_theme is not None and host_theme not in ("light", "dark"):
+        raise ValueError(f"Invalid host_theme '{host_theme}'. Expected 'light' or 'dark'.")
+
     if "active_organelle_ids" not in subcellular_data:
         subcellular_summary = vs.enrich_subcellular_data(subcellular_data)
     else:
@@ -192,13 +207,22 @@ def build_dashboard_payload(
     else:
         tissue_summary = tissue_data
 
+    organ_systems_obj = tissue_summary.get("organ_systems")
+    if organ_systems_obj is None:
+        organ_systems_obj = {}
+    if not isinstance(organ_systems_obj, dict):
+        raise ValueError("tissue_data 'organ_systems' must be a JSON object.")
+    for sys_name, sys_list in organ_systems_obj.items():
+        if not isinstance(sys_list, list):
+            raise ValueError(f"tissue_data 'organ_systems.{sys_name}' must be a list.")
+
     if concordance_data is None:
         raw_ihc_for_conc = tissue_data if "tissues" in tissue_data else {
             "ensembl_id": tissue_summary.get("ensembl_id", ""),
             "gene_symbol": gene_symbol,
             "verification": tissue_summary.get("verification", "Approved"),
             "tissues": [
-                t for sys_list in tissue_summary.get("organ_systems", {}).values() for t in sys_list
+                t for sys_list in organ_systems_obj.values() for t in sys_list if isinstance(t, dict)
             ],
         }
         concordance_summary = vc.evaluate_concordance(atlas_entry, raw_ihc_for_conc)
@@ -216,7 +240,9 @@ def build_dashboard_payload(
             "description": "Consistency between RNA-seq consensus nTPM and antibody IHC staining",
         }
 
-    resolved_gene = (gene_symbol or str(atlas_entry.get("Gene", "") or "")).strip() or "UNKNOWN"
+    gene_arg = gene_symbol.strip() if isinstance(gene_symbol, str) else ""
+    fallback_gene = str(atlas_entry.get("Gene", "") or "").strip()
+    resolved_gene = gene_arg or fallback_gene or "UNKNOWN"
     resolved_ensembl = str(
         atlas_entry.get("Ensembl")
         or tissue_summary.get("ensembl_id")
@@ -225,6 +251,8 @@ def build_dashboard_payload(
     ).strip()
     uniprot_val = str(atlas_entry.get("Uniprot") or "").strip() or "N/A"
     resolved_theme = host_theme if host_theme in ("light", "dark") else detect_host_system_theme()
+    locations_all_obj = subcellular_summary.get("locations_all")
+    subcell_count = len(locations_all_obj) if isinstance(locations_all_obj, list) else 0
 
     return {
         "gene_symbol": resolved_gene,
@@ -242,8 +270,8 @@ def build_dashboard_payload(
             "input_gene_symbol": resolved_gene,
             "input_ensembl_id": resolved_ensembl,
             "tissues_evaluated": tissue_summary.get("total_tissues_profiled", 0),
-            "organ_systems_mapped": len(tissue_summary.get("organ_systems", {})),
-            "subcellular_compartments_mapped": len(subcellular_summary.get("locations_all", [])),
+            "organ_systems_mapped": len(organ_systems_obj),
+            "subcellular_compartments_mapped": subcell_count,
             "rate_limit_policy": "2.0 QPS (CC BY-SA 4.0 Verified)",
             "host_system_theme": resolved_theme,
         },
@@ -287,10 +315,10 @@ def _build_reference_catalog(primary_payload: Dict[str, Any]) -> Dict[str, Dict[
         try:
             catalog[symbol] = build_dashboard_payload(
                 gene_symbol=symbol,
-                atlas_entry=json.loads((SAMPLE_DATA_DIR / f"{prefix}_entry.json").read_text(encoding="utf-8")),
-                subcellular_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_subcellular.json").read_text(encoding="utf-8")),
-                tissue_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_tissue_ihc.json").read_text(encoding="utf-8")),
-                host_theme=primary_theme if isinstance(primary_theme, str) else None,
+                atlas_entry=json.loads((SAMPLE_DATA_DIR / f"{prefix}_entry.json").read_text(encoding="utf-8-sig")),
+                subcellular_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_subcellular.json").read_text(encoding="utf-8-sig")),
+                tissue_data=json.loads((SAMPLE_DATA_DIR / f"{prefix}_tissue_ihc.json").read_text(encoding="utf-8-sig")),
+                host_theme=primary_theme if primary_theme in ("light", "dark") else None,
             )
         except Exception:
             continue
@@ -324,10 +352,14 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
     for key in required_str_keys:
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             raise ValueError(f"Dashboard payload missing required non-empty string field: '{key}'.")
+    if len(payload["gene_symbol"].strip()) > 64:
+        raise ValueError("Dashboard payload 'gene_symbol' must be at most 64 characters.")
     if not ENSEMBL_ID_RE.match(payload["ensembl_id"].strip()):
         raise ValueError(
             f"Dashboard payload has invalid 'ensembl_id': {payload['ensembl_id']!r}. Expected ^ENSG\\d{{11}}$."
         )
+    if "gene_synonyms" in payload and not isinstance(payload["gene_synonyms"], list):
+        raise ValueError("Dashboard payload 'gene_synonyms' must be a list.")
     required_dict_keys = (
         "rna_protein_agreement",
         "subcellular_summary",
@@ -357,6 +389,9 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
         _require_nonneg_int(ihc, count_key, "tissue_ihc_summary")
     if not isinstance(ihc.get("organ_systems"), dict):
         raise ValueError("Dashboard payload 'tissue_ihc_summary.organ_systems' must be a JSON object.")
+    for sys_name, sys_list in ihc["organ_systems"].items():
+        if not isinstance(sys_list, list) or not all(isinstance(item, dict) for item in sys_list):
+            raise ValueError(f"Dashboard payload 'tissue_ihc_summary.organ_systems.{sys_name}' must be a list of objects.")
     if "ranked_organ_systems" in ihc and not isinstance(ihc["ranked_organ_systems"], list):
         raise ValueError("Dashboard payload 'tissue_ihc_summary.ranked_organ_systems' must be a list.")
 
@@ -386,9 +421,11 @@ def validate_dashboard_payload(payload: Dict[str, Any]) -> None:
         raise ValueError("Dashboard payload 'pathology_summary.cancer_types' must be a list.")
 
 
-def _render_go_rows(annotations: List[Dict[str, Any]]) -> str:
+def _render_go_rows(annotations: List[Any]) -> str:
     rows: List[str] = []
     for ann in annotations:
+        if not isinstance(ann, dict):
+            continue
         is_main = ann.get("localization_type") == "Main"
         badge_style = (
             "border: 1px solid var(--text-teal); color: var(--text-teal);"
@@ -417,12 +454,10 @@ def _render_cancer_rows(cancer_types: List[Any]) -> str:
         if not isinstance(c_item, dict):
             continue
         c_name = html.escape(str(c_item.get("cancer", "")), quote=True)
-        frac_raw = float(c_item.get("high_medium_fraction", 0.0))
-        frac = frac_raw if math.isfinite(frac_raw) else 0.0
+        frac = _safe_finite_float(c_item.get("high_medium_fraction"), 0.0)
         pct_val = max(0, min(100, int(round(frac * 100))))
-        prog = str(c_item.get("prognostic", "Non-prognostic"))
-        pval_raw = float(c_item.get("p_value", 1.0))
-        pval = pval_raw if math.isfinite(pval_raw) else 1.0
+        prog = str(c_item.get("prognostic") or "Non-prognostic")
+        pval = _safe_finite_float(c_item.get("p_value"), 1.0)
         prog_style, _, bar_color = _PROGNOSTIC_STYLES.get(prog.lower(), _DEFAULT_PROGNOSTIC_STYLE)
 
         rows.append(
@@ -482,8 +517,9 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     conc_summary = payload["concordance_summary"]
     path_summary = payload["pathology_summary"]
 
-    main_locs_str = ", ".join(sub_summary.get("main_locations", [])) or "None detected"
-    add_locs_str = ", ".join(sub_summary.get("additional_locations", [])) or "None"
+    main_locs_str = ", ".join(str(x).strip() for x in sub_summary.get("main_locations", []) if x is not None and str(x).strip()) or "None detected"
+    add_locs_str = ", ".join(str(x).strip() for x in sub_summary.get("additional_locations", []) if x is not None and str(x).strip()) or "None"
+    synonyms_str = ", ".join(str(x).strip() for x in (payload.get("gene_synonyms") or []) if x is not None and str(x).strip()) or "None"
 
     go_rows_markup = _render_go_rows(sub_summary.get("annotations", []))
     cancer_rows_markup = _render_cancer_rows(path_summary.get("cancer_types", []))
@@ -901,7 +937,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           </div>
           <p id="hdr-description-line" class="mt-2 text-xs" style="color: var(--text-secondary); margin-bottom:0;">
             <span class="font-semibold" style="color: var(--text-primary);">{desc}</span> |
-            Synonyms: <span class="font-mono">{html.escape(", ".join(payload.get("gene_synonyms", [])) or "None", quote=True)}</span> |
+            Synonyms: <span class="font-mono">{html.escape(synonyms_str, quote=True)}</span> |
             RNA Specificity: {html.escape(str(payload.get("rna_tissue_specificity", "")), quote=True)}
           </p>
         </div>
@@ -1025,15 +1061,15 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
                 </p>
               </div>
               <div class="flex items-center gap-2 flex-wrap text-xs">
-                <button id="btn-3d-mode-cell" type="button" onclick="set3DPhysicsMode('CELL')" class="control-btn active">
+                <button id="btn-3d-mode-cell" type="button" aria-pressed="true" onclick="set3DPhysicsMode('CELL')" class="control-btn active">
                   3D Cellular Structure
                 </button>
-                <button id="btn-3d-mode-network" type="button" onclick="set3DPhysicsMode('NETWORK')" class="control-btn">
+                <button id="btn-3d-mode-network" type="button" aria-pressed="false" onclick="set3DPhysicsMode('NETWORK')" class="control-btn">
                   3D Organ Network
                 </button>
                 <button type="button" onclick="zoom3DCamera(1.2)" class="control-btn font-mono" aria-label="Zoom in 3D view">Zoom +</button>
                 <button type="button" onclick="zoom3DCamera(0.84)" class="control-btn font-mono" aria-label="Zoom out 3D view">Zoom -</button>
-                <button id="btn-3d-pause" type="button" onclick="toggle3DPhysicsPause()" class="control-btn">
+                <button id="btn-3d-pause" type="button" aria-pressed="false" onclick="toggle3DPhysicsPause()" class="control-btn">
                   Pause
                 </button>
                 <button type="button" onclick="reset3DCamera()" class="control-btn">
@@ -1097,7 +1133,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color: var(--border-color);">
             <div>
               <h2 class="text-xl" style="margin:0;">Interactive Relationship Node Map</h2>
-              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
+              <p id="nodemap-summary-desc" class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
                 Proportional sector-allocated topology coupling {gene} across {organ_system_count} anatomical organ systems and {total_tissues} human tissues. Drag to pan, scroll to zoom, hover a hub or tissue to isolate its branch.
               </p>
             </div>
@@ -1190,15 +1226,15 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           <div class="flex flex-wrap items-center justify-between gap-4 pb-3 mb-4 border-b" style="border-color: var(--border-color);">
             <div>
               <h2 class="text-xl" style="margin:0;">Anatomical IHC Concentration Heatmap Matrix</h2>
-              <p class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
+              <p id="anatomical-heatmap-desc" class="text-xs mt-0.5" style="color: var(--text-secondary); margin-bottom:0;">
                 Smooth semantic gradient across {total_tissues} normal tissues: [NOT DETECTED] Surface (0.0) -&gt; [LOW] Teal (1.0) -&gt; [MEDIUM] Indigo (2.0) -&gt; [HIGH] Rose (3.0).
               </p>
             </div>
             <div class="flex items-center gap-2 text-xs">
               <span class="font-semibold" style="color: var(--text-secondary);">Filter Intensity:</span>
-              <button id="btn-anat-all" type="button" onclick="filterAnatomicalCards('ALL')" class="control-btn active">All Tissues</button>
-              <button id="btn-anat-high" type="button" onclick="filterAnatomicalCards('HIGH')" class="control-btn">High Only (3.0)</button>
-              <button id="btn-anat-detected" type="button" onclick="filterAnatomicalCards('DETECTED')" class="control-btn">Detected (&gt;=1.0)</button>
+              <button id="btn-anat-all" type="button" aria-pressed="true" onclick="filterAnatomicalCards('ALL')" class="control-btn active">All Tissues</button>
+              <button id="btn-anat-high" type="button" aria-pressed="false" onclick="filterAnatomicalCards('HIGH')" class="control-btn">High Only (3.0)</button>
+              <button id="btn-anat-detected" type="button" aria-pressed="false" onclick="filterAnatomicalCards('DETECTED')" class="control-btn">Detected (&gt;=1.0)</button>
             </div>
           </div>
           <div id="anatomical-heatmap-matrix" class="heatmap-grid mb-6"></div>
@@ -1419,32 +1455,40 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       if (!isPlainObject(obj.tissue_ihc_summary)) return false;
 
       const ihc = obj.tissue_ihc_summary;
-      if (ihc.organ_systems !== undefined && !isPlainObject(ihc.organ_systems)) return false;
-      if (ihc.ranked_organ_systems !== undefined && !Array.isArray(ihc.ranked_organ_systems)) return false;
+      if (ihc.organ_systems !== undefined) {{
+        if (!isPlainObject(ihc.organ_systems)) return false;
+        const sysKeys = Object.keys(ihc.organ_systems);
+        for (let i = 0; i < sysKeys.length; i++) {{
+          const sysList = ihc.organ_systems[sysKeys[i]];
+          if (!Array.isArray(sysList) || !sysList.every(isPlainObject)) return false;
+        }}
+      }}
+      if (ihc.ranked_organ_systems !== undefined && (!Array.isArray(ihc.ranked_organ_systems) || !ihc.ranked_organ_systems.every(isPlainObject))) return false;
       for (const k of ['total_tissues_profiled', 'high_expression_count', 'medium_expression_count', 'low_expression_count', 'not_detected_count']) {{
-        if (ihc[k] !== undefined && (typeof ihc[k] !== 'number' || !Number.isFinite(ihc[k]) || ihc[k] < 0)) return false;
+        if (ihc[k] !== undefined && (typeof ihc[k] !== 'number' || !Number.isFinite(ihc[k]) || !Number.isInteger(ihc[k]) || ihc[k] < 0)) return false;
       }}
 
       if (obj.subcellular_summary !== undefined) {{
         if (!isPlainObject(obj.subcellular_summary)) return false;
         const sub = obj.subcellular_summary;
-        for (const k of ['main_locations', 'additional_locations', 'locations_all', 'active_organelle_ids', 'annotations']) {{
+        for (const k of ['main_locations', 'additional_locations', 'locations_all', 'active_organelle_ids']) {{
           if (sub[k] !== undefined && !Array.isArray(sub[k])) return false;
         }}
+        if (sub.annotations !== undefined && (!Array.isArray(sub.annotations) || !sub.annotations.every(isPlainObject))) return false;
       }}
 
       if (obj.concordance_summary !== undefined) {{
         if (!isPlainObject(obj.concordance_summary)) return false;
         const conc = obj.concordance_summary;
-        if (conc.concordance_score !== undefined && (typeof conc.concordance_score !== 'number' || !Number.isFinite(conc.concordance_score))) return false;
+        if (conc.concordance_score !== undefined && (typeof conc.concordance_score !== 'number' || !Number.isFinite(conc.concordance_score) || conc.concordance_score < 0 || conc.concordance_score > 1)) return false;
         if (conc.quadrant_counts !== undefined && !isPlainObject(conc.quadrant_counts)) return false;
-        if (conc.tissue_points !== undefined && !Array.isArray(conc.tissue_points)) return false;
-        if (conc.discordant_tissues !== undefined && !Array.isArray(conc.discordant_tissues)) return false;
+        if (conc.tissue_points !== undefined && (!Array.isArray(conc.tissue_points) || !conc.tissue_points.every(isPlainObject))) return false;
+        if (conc.discordant_tissues !== undefined && (!Array.isArray(conc.discordant_tissues) || !conc.discordant_tissues.every(isPlainObject))) return false;
       }}
 
       if (obj.pathology_summary !== undefined) {{
         if (!isPlainObject(obj.pathology_summary)) return false;
-        if (obj.pathology_summary.cancer_types !== undefined && !Array.isArray(obj.pathology_summary.cancer_types)) return false;
+        if (obj.pathology_summary.cancer_types !== undefined && (!Array.isArray(obj.pathology_summary.cancer_types) || !obj.pathology_summary.cancer_types.every(isPlainObject))) return false;
       }}
       return true;
     }}
@@ -1530,6 +1574,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         state.lastY = e.clientY;
       }});
       window.addEventListener('mouseup', () => {{ state.dragging = false; }});
+      window.addEventListener('blur', () => {{ state.dragging = false; }});
       window.addEventListener('mousemove', e => {{
         if (!state.dragging) return;
         state.panX += (e.clientX - state.lastX);
@@ -1697,8 +1742,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const sseUrl = resolveSameOriginSseUrl(window.HPA_SSE_ENDPOINT);
       if (!sseUrl) return;
       try {{
+        let connected = false;
         const source = new EventSource(sseUrl);
         source.addEventListener('open', () => {{
+          connected = true;
           const statusEl = document.getElementById('sse-telemetry-status');
           if (statusEl) {{
             statusEl.textContent = '[LIVE SSE] Connected';
@@ -1716,6 +1763,14 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         }});
         source.addEventListener('error', () => {{
           source.close();
+          if (connected) {{
+            const statusEl = document.getElementById('sse-telemetry-status');
+            if (statusEl) {{
+              statusEl.textContent = '[STANDALONE] SSE Disconnected';
+              statusEl.style.color = 'var(--text-secondary)';
+              statusEl.style.borderColor = 'var(--control-border)';
+            }}
+          }}
         }});
       }} catch (e) {{}}
     }}
@@ -1778,16 +1833,24 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
     }}
 
     function handleCustomJsonUpload(event) {{
-      const file = event.target.files && event.target.files[0];
+      const inputEl = event.target;
+      const file = inputEl && inputEl.files && inputEl.files[0];
       if (!file) return;
+      const resetInput = () => {{ try {{ inputEl.value = ''; }} catch (e) {{}} }};
       if (file.size > MAX_UPLOAD_BYTES) {{
         setUploadStatus('[ERROR] JSON file exceeds maximum allowed size of 10 MB.', true);
+        resetInput();
         return;
       }}
       const reader = new FileReader();
+      reader.onerror = function() {{
+        setUploadStatus('[ERROR] Could not read uploaded JSON file.', true);
+        resetInput();
+      }};
       reader.onload = function(e) {{
         try {{
-          const parsed = JSON.parse(e.target.result);
+          const rawText = String((e && e.target && e.target.result) || '').replace(/^\\uFEFF/, '');
+          const parsed = JSON.parse(rawText);
           if (!validateDashboardPayload(parsed)) {{
             setUploadStatus('[ERROR] Uploaded JSON does not match the required HPA dashboard schema.', true);
             return;
@@ -1800,6 +1863,8 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           setUploadStatus('[LOADED] Profile ' + safeSymbol + ' (' + parsed.ensembl_id + ') validated and loaded.', false);
         }} catch (err) {{
           setUploadStatus('[ERROR] Invalid JSON syntax in uploaded file.', true);
+        }} finally {{
+          resetInput();
         }}
       }};
       reader.readAsText(file);
@@ -1878,6 +1943,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const selector = document.getElementById('profile-selector');
       if (!selector) return;
       const geneKey = String(data.gene_symbol || '').trim();
+      if (!geneKey || FORBIDDEN_KEYS.has(geneKey)) return;
       let hasOpt = false;
       if (selector.options) {{
         for (let i = 0; i < selector.options.length; i++) {{
@@ -1953,12 +2019,33 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       setElText('kpi-conc-label', concClsStr);
 
       const qCounts = conc.quadrant_counts || {{}};
-      setElText('conc-card-reliability', '[' + validationStatus.toUpperCase() + '] ' + validationStatus);
+      const concRel = String(conc.reliability || validationStatus);
+      setElText('conc-card-reliability', '[' + concRel.toUpperCase() + '] ' + concRel);
       setElText('conc-card-score-badge', `Concordance Score: ${{concScoreStr}} [${{concClsStr.toUpperCase()}}]`);
       setElText('conc-q-high', (qCounts['Concordant High'] || 0) + ' tissues');
       setElText('conc-q-stability', (qCounts['High Protein Stability / Secretion'] || 0) + ' tissues');
       setElText('conc-q-low', (qCounts['Concordant Low/Absent'] || 0) + ' tissues');
       setElText('conc-q-repression', (qCounts['Potential Translational Repression'] || 0) + ' tissues');
+
+      const tisCount = ihc.total_tissues_profiled || 0;
+      setElText(
+        'nodemap-summary-desc',
+        `Proportional sector-allocated topology coupling ${{data.gene_symbol}} across ${{orgSysCount}} anatomical organ systems and ${{tisCount}} human tissues. Drag to pan, scroll to zoom, hover a hub or tissue to isolate its branch.`
+      );
+      setElText(
+        'anatomical-heatmap-desc',
+        `Smooth semantic gradient across ${{tisCount}} normal tissues: [NOT DETECTED] Surface (0.0) -> [LOW] Teal (1.0) -> [MEDIUM] Indigo (2.0) -> [HIGH] Rose (3.0).`
+      );
+      if (physicsState.mode === 'NETWORK') {{
+        setElText(
+          'viewport-3d-mode-caption',
+          `Mode: 3D Organ-System Constellation (${{orgSysCount}} Organ Hubs & ${{tisCount}} Tissues)`
+        );
+      }}
+      nodeMapState.hoverSystem = null;
+      nodeMapState.hoverNodeIdx = -1;
+      scatterState.hoverIdx = -1;
+      setElText('scatter-hover-readout', 'Hover a tissue point on the plot...');
 
       syncSubcellularSvgNodes(sub);
       syncProfileSelector(data);
@@ -2384,7 +2471,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
           const scoreNum = Number(t.score) || 0;
           const ty = elevY + (scoreNum - 1.5) * 30 + ((tIdx % 3) - 1) * 14;
           const tissueStr = String(t.tissue || '');
-          const pt = ptMap[tissueStr.toLowerCase()] || {{ rna_ntpm: 10.0, quadrant: 'Evaluated' }};
+          const ptRec = ptMap[tissueStr.toLowerCase()];
+          const hasRna = Boolean(ptRec && typeof ptRec.rna_ntpm === 'number' && Number.isFinite(ptRec.rna_ntpm));
+          const rnaLabel = hasRna ? `${{ptRec.rna_ntpm.toFixed(1)}} nTPM` : 'N/A';
+          const quadLabel = (ptRec && ptRec.quadrant) ? ptRec.quadrant : 'No RNA Data';
           const col = networkScoreCol[scoreNum] || SEMANTIC_PALETTE.indigo;
           const nodeIdx = physicsState.nodes.length;
           physicsState.nodes.push({{
@@ -2393,12 +2483,12 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             score: scoreNum,
             name: tissueStr,
             subtitle: `${{sysName}} | ${{t.uberon_id || ''}} | IHC: ${{t.level || ''}} (${{scoreNum}})`,
-            metricSub: `IHC ${{scoreNum}}.0 | ${{Number(pt.rna_ntpm || 0).toFixed(1)}} nTPM`,
-            details: `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{pt.rna_ntpm}} nTPM | Quadrant: ${{pt.quadrant}}`,
+            metricSub: `IHC ${{scoreNum}}.0 | ${{rnaLabel}}`,
+            details: `Cell type: ${{t.cell_type || ''}} | Consensus RNA: ${{rnaLabel}} | Quadrant: ${{quadLabel}}`,
             x: tx, y: ty, z: tz,
             anchorX: tx, anchorY: ty, anchorZ: tz,
             vx: 0, vy: 0, vz: 0,
-            radius: Math.max(6.2, Math.min(11.5, 5.0 + Math.log2((Number(pt.rna_ntpm) || 1) + 1))),
+            radius: hasRna ? Math.max(6.2, Math.min(11.5, 5.0 + Math.log2(ptRec.rna_ntpm + 1))) : 6.2,
             color: col,
             active: scoreNum >= 1
           }});
@@ -2425,24 +2515,36 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
 
     function set3DPhysicsMode(mode) {{
       physicsState.mode = mode;
-      document.getElementById('btn-3d-mode-cell').className =
-        mode === 'CELL' ? 'control-btn active' : 'control-btn';
-      document.getElementById('btn-3d-mode-network').className =
-        mode === 'NETWORK' ? 'control-btn active' : 'control-btn';
+      const cellBtn = document.getElementById('btn-3d-mode-cell');
+      const netBtn = document.getElementById('btn-3d-mode-network');
+      if (cellBtn) {{
+        cellBtn.className = mode === 'CELL' ? 'control-btn active' : 'control-btn';
+        cellBtn.setAttribute('aria-pressed', mode === 'CELL' ? 'true' : 'false');
+      }}
+      if (netBtn) {{
+        netBtn.className = mode === 'NETWORK' ? 'control-btn active' : 'control-btn';
+        netBtn.setAttribute('aria-pressed', mode === 'NETWORK' ? 'true' : 'false');
+      }}
       const ihc = dashboardData.tissue_ihc_summary || {{}};
       const sysCount = Object.keys(ihc.organ_systems || {{}}).length;
       const tisCount = ihc.total_tissues_profiled || 0;
-      document.getElementById('viewport-3d-mode-caption').textContent =
+      setElText(
+        'viewport-3d-mode-caption',
         mode === 'CELL'
           ? 'Mode: 3D Volumetric Eukaryotic Cell (Deterministic Projection)'
-          : `Mode: 3D Organ-System Constellation (${{sysCount}} Organ Hubs & ${{tisCount}} Tissues)`;
+          : `Mode: 3D Organ-System Constellation (${{sysCount}} Organ Hubs & ${{tisCount}} Tissues)`
+      );
       rebuild3DPhysicsScene();
     }}
 
     function toggle3DPhysicsPause() {{
       physicsState.paused = !physicsState.paused;
       physicsState.dirty = true;
-      document.getElementById('btn-3d-pause').textContent = physicsState.paused ? 'Resume' : 'Pause';
+      const pauseBtn = document.getElementById('btn-3d-pause');
+      if (pauseBtn) {{
+        pauseBtn.textContent = physicsState.paused ? 'Resume' : 'Pause';
+        pauseBtn.setAttribute('aria-pressed', physicsState.paused ? 'true' : 'false');
+      }}
       schedule3DRender();
     }}
 
@@ -2767,7 +2869,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const svg = document.getElementById('hpa-3d-physics-viewport');
       if (!svg) return;
       if (prefersReducedMotion) {{
-        setElText('btn-3d-pause', 'Resume');
+        const pauseBtn = document.getElementById('btn-3d-pause');
+        if (pauseBtn) {{
+          pauseBtn.textContent = 'Resume';
+          pauseBtn.setAttribute('aria-pressed', 'true');
+        }}
       }}
       let dragMoved = false;
       let hoverRaf = 0;
@@ -3157,6 +3263,7 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
         if (Number.isInteger(idx)) inspectRelationshipNodeByIdx(idx);
       }});
       svg.addEventListener('mouseover', e => {{
+        if (nodeMapState.dragging) return;
         const target = e.target.closest('[data-rel-idx]');
         if (!target) return;
         const idx = Number(target.getAttribute('data-rel-idx'));
@@ -3505,7 +3612,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       currentAnatomicalFilter = mode;
       ['all', 'high', 'detected'].forEach(k => {{
         const btn = document.getElementById('btn-anat-' + k);
-        if (btn) btn.className = (k.toUpperCase() === mode) ? 'control-btn active' : 'control-btn';
+        if (btn) {{
+          const isCurrent = (k.toUpperCase() === mode);
+          btn.className = isCurrent ? 'control-btn active' : 'control-btn';
+          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        }}
       }});
       renderAnatomicalHeatmapMatrix(mode);
 
@@ -3543,6 +3654,10 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
             <div>${{rows}}</div>
           </div>`);
       }});
+      if (!cards.length) {{
+        container.innerHTML = '<div class="dashboard-card p-4 text-xs font-mono" style="color: var(--text-secondary);">No profiled tissues match the selected IHC intensity filter.</div>';
+        return;
+      }}
       container.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' + cards.join('') + '</div>';
     }}
 
@@ -3591,19 +3706,21 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       }}
       const tbody = document.getElementById('pathology-table-body');
       if (!tbody) return;
-      const items = Array.isArray(pathSum.cancer_types) ? pathSum.cancer_types : [];
+      const items = (Array.isArray(pathSum.cancer_types) ? pathSum.cancer_types : []).filter(isPlainObject);
       if (!items.length) {{
         tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
           '<td colspan="4" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No cancer pathology breakdown reported for this HPA entry.</td></tr>';
         return;
       }}
       tbody.innerHTML = items.map(cItem => {{
-        const cName = escapeHtml(String((cItem && cItem.cancer) || ''));
-        const rawFrac = Number((cItem && cItem.high_medium_fraction) || 0);
+        const cName = escapeHtml(String(cItem.cancer || ''));
+        const rawFracVal = cItem.high_medium_fraction;
+        const rawFrac = (rawFracVal === '' || rawFracVal == null || typeof rawFracVal === 'boolean') ? 0 : Number(rawFracVal);
         const frac = Number.isFinite(rawFrac) ? rawFrac : 0;
         const pctVal = Math.max(0, Math.min(100, Math.round(frac * 100)));
-        const prog = String((cItem && cItem.prognostic) || 'Non-prognostic');
-        const rawPval = Number((cItem && cItem.p_value) ?? 1.0);
+        const prog = String(cItem.prognostic || 'Non-prognostic');
+        const rawPvalVal = cItem.p_value;
+        const rawPval = (rawPvalVal === '' || rawPvalVal == null || typeof rawPvalVal === 'boolean') ? 1.0 : Number(rawPvalVal);
         const pval = Number.isFinite(rawPval) ? rawPval : 1.0;
         const st = PROGNOSTIC_JS_STYLES[prog.toLowerCase()] || DEFAULT_PROGNOSTIC_JS_STYLE;
         return `<tr class="border-b" style="border-color: var(--border-color);">` +
@@ -3682,6 +3799,11 @@ def render_dashboard_html(payload: Dict[str, Any], title: Optional[str] = None) 
       const tbody = document.getElementById('explorer-table-body');
       if (!tbody) return;
       const rows = getFilteredTissueRows();
+      if (!rows.length) {{
+        tbody.innerHTML = '<tr class="border-b" style="border-color: var(--border-color);">' +
+          '<td colspan="7" class="py-3 px-3 text-xs font-mono" style="color: var(--text-secondary);">No profiled tissues match the current search filter.</td></tr>';
+        return;
+      }}
       tbody.innerHTML = rows.map(r => {{
         const lvlColor = IHC_SCORE_TEXT_VAR[r.score] || 'var(--text-secondary)';
         const safeLvl = escapeHtml(r.level);
@@ -3772,11 +3894,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
+        if not args.gene_symbol.strip():
+            raise ValueError("--gene_symbol must be a non-empty string.")
         entry_data = json.loads(Path(args.atlas_entry).read_text(encoding="utf-8-sig"))
         subcell_data = json.loads(Path(args.subcellular_json).read_text(encoding="utf-8-sig"))
         tissue_data = json.loads(Path(args.tissue_json).read_text(encoding="utf-8-sig"))
         conc_data: Optional[Dict[str, Any]] = None
-        if args.concordance_json:
+        if args.concordance_json is not None:
+            if not args.concordance_json.strip():
+                raise ValueError("--concordance_json must be a non-empty file path.")
             conc_path = Path(args.concordance_json)
             try:
                 conc_data = json.loads(conc_path.read_text(encoding="utf-8-sig"))

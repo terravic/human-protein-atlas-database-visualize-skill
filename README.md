@@ -112,7 +112,7 @@ This project is licensed under the **Apache License, Version 2.0**. The complete
 
 - **Operating System**: Linux, macOS, or Windows.
 - **Python Version**: Python 3.10 or higher.
-- **Dependencies**: Standard library modules (`urllib.request`, `xml.etree.ElementTree`, `json`, `pathlib`, `argparse`) are supported out of the box. Optional packages (`urllib3`, `pytest`) are listed in [requirements.txt](requirements.txt).
+- **Dependencies**: Standard library modules (`urllib.request`, `xml.etree.ElementTree`, `json`, `pathlib`, `argparse`) are supported out of the box. Optional packages (`defusedxml`, `pytest`) are listed in [requirements.txt](requirements.txt).
 
 ### Virtual Environment Setup
 ```bash

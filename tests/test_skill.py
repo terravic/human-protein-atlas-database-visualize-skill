@@ -214,6 +214,15 @@ class TestAnalyticalAndClientUnits(unittest.TestCase):
                 rp.run_pipeline(gene="TP53", ensembl_id="TOTALLY_INVALID", output_dir=tmpdir, mock=True)
             with self.assertRaises(ValueError):
                 rp.run_pipeline(gene="TP53", ensembl_id="ENSG00000141736", output_dir=tmpdir, mock=True)
+            with self.assertRaises(ValueError):
+                rp.run_pipeline(gene="", ensembl_id="ENSG00000141510", output_dir=tmpdir, mock=True)
+            with self.assertRaises(ValueError):
+                rp.run_pipeline(gene="TP53", output_dir="   ", mock=True)
+
+            nonexistent_out = Path(tmpdir) / "should_not_be_created"
+            with self.assertRaises(ValueError):
+                rp.run_pipeline(gene="TP53", ensembl_id="ENSG00000141736", output_dir=str(nonexistent_out), mock=True)
+            self.assertFalse(nonexistent_out.exists(), "Failed validation must not create output directory")
 
     def test_concordance_no_fabrication_and_live_payload_no_tp53_fallback(self) -> None:
         """Missing RNA must not fabricate 1.00 concordance; live entries must not receive TP53 fallbacks."""
@@ -380,6 +389,133 @@ class TestAnalyticalAndClientUnits(unittest.TestCase):
                 "pathology_summary": {},
             })
 
+        # Explicit empty --concordance_json and invalid host_theme must fail closed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rc_empty = gd.main([
+                "--gene_symbol", "TP53",
+                "--atlas_entry", str(PROJECT_ROOT / "sample_data" / "tp53_entry.json"),
+                "--subcellular_json", str(PROJECT_ROOT / "sample_data" / "tp53_subcellular.json"),
+                "--tissue_json", str(PROJECT_ROOT / "sample_data" / "tp53_tissue_ihc.json"),
+                "--concordance_json", "",
+                "--output", str(Path(tmpdir) / "out.html"),
+            ])
+            self.assertEqual(rc_empty, 1)
+
+        entry = hpa_cli.get_atlas_entry("ENSG00000141510", mock=True)
+        sub = hpa_cli.get_subcellular_location("ENSG00000141510", mock=True)
+        ihc = hpa_cli.get_tissue_expression("ENSG00000141510", mock=True)
+        with self.assertRaises(ValueError):
+            gd.build_dashboard_payload("TP53", entry, sub, ihc, host_theme="neon")
+
+    def test_p1_p2_boundary_parity_null_and_dedup_regressions(self) -> None:
+        """Verify XML multi-cell/duplicate highest-score parsing, concordance/IHC parity, schema-minimal rendering, and null hygiene."""
+        # 1. XML parser picks highest-scoring <tissueCell> and never downgrades duplicate tissues
+        multi_cell_xml = (
+            '<?xml version="1.0"?>'
+            "<proteinAtlas><entry><name>TP53</name>"
+            '<tissueExpression technology="IHC" assayType="tissue">'
+            "<verification>Approved</verification>"
+            "<data><tissue>liver</tissue>"
+            '<tissueCell><cellType>bile duct cells</cellType><level type="expression">Not detected</level></tissueCell>'
+            '<tissueCell><cellType>hepatocytes</cellType><level type="expression">High</level></tissueCell>'
+            "</data>"
+            "<data><tissue>liver</tissue>"
+            '<tissueCell><cellType>stroma</cellType><level type="expression">Low</level></tissueCell>'
+            "</data>"
+            "</tissueExpression></entry></proteinAtlas>"
+        )
+        parsed = hpa_cli._parse_xml_tissue_expression(multi_cell_xml, "ENSG00000141510")
+        self.assertEqual(len(parsed["tissues"]), 1)
+        self.assertEqual(parsed["tissues"][0]["level"], "High")
+        self.assertEqual(parsed["tissues"][0]["cell_type"], "hepatocytes")
+
+        # 2. List normalizers ignore None and whitespace-only Gene falls back cleanly
+        self.assertEqual(hpa_cli._normalize_list_field([None, "Nucleoplasm", "  "]), ["Nucleoplasm"])
+        self.assertEqual(vs._normalize_locations([None, "Cytosol", "cytosol"]), ["Cytosol"])
+        self.assertEqual(gd._split_list_field([None, "p53"]), ["p53"])
+
+        # 3. Subcellular partial locations_all still retains main/additional locations; custom ontology missing optional keys works
+        sub_partial = vs.enrich_subcellular_data({
+            "ensembl_id": "ENSG00000141510",
+            "gene_symbol": "TP53",
+            "locations_all": ["Nucleoplasm"],
+            "main_locations": ["Nucleoplasm"],
+            "additional_locations": ["Cytosol"],
+        })
+        self.assertIn("Cytosol", sub_partial["locations_all"])
+        self.assertIn("cell-organelle-cytosol", sub_partial["active_organelle_ids"])
+        svg_custom = vs.render_subcellular_svg(sub_partial, ontology={"Nucleoplasm": {"svg_element_id": "cell-organelle-nucleoplasm"}})
+        self.assertIn('id="cell-organelle-nucleoplasm"', svg_custom)
+
+        # 4. Concordance deduplicates tissues by highest score (parity with analyze_tissue_ihc) and ignores None tissue
+        dup_ihc = {
+            "ensembl_id": "ENSG00000141510",
+            "gene_symbol": "TP53",
+            "tissues": [
+                {"tissue": None, "level": "High"},
+                {"tissue": "liver", "level": "Low"},
+                {"tissue": "Liver", "level": "High"},
+            ],
+        }
+        conc = vc.evaluate_concordance(
+            {"Gene": "TP53", "Ensembl": "ENSG00000141510", "RNA tissue specific nTPM": {"liver": 25.0}},
+            dup_ihc,
+        )
+        self.assertEqual(conc["total_evaluated_tissues"], 1)
+        self.assertEqual(conc["tissue_points"][0]["protein_score"], 3)
+        self.assertEqual(conc["concordance_score"], 1.0)
+        with self.assertRaises(ValueError):
+            vc.render_concordance_html({"concordance_score": 1.5, "quadrant_counts": {}})
+        with self.assertRaises(ValueError):
+            vc.render_concordance_html({"concordance_score": None, "quadrant_counts": {}})
+
+        # 5. Schema-minimal tissue_ihc_summary (omitting ranked_organ_systems, uberon_id, cell_type) renders cleanly
+        minimal_payload = {
+            "gene_symbol": "TP53",
+            "ensembl_id": "ENSG00000141510",
+            "uniprot_id": "P04637",
+            "gene_description": "tumor protein p53",
+            "validation_status": "Approved",
+            "rna_protein_agreement": {"reliability": "Approved", "description": "Agreement"},
+            "subcellular_summary": {
+                "main_locations": ["Nucleoplasm"],
+                "additional_locations": [],
+                "locations_all": ["Nucleoplasm"],
+                "active_organelle_ids": ["cell-organelle-nucleoplasm"],
+                "annotations": [None, {"name": "Nucleoplasm", "localization_type": "Main", "go_id": "GO:0005654", "svg_element_id": "cell-organelle-nucleoplasm"}],
+            },
+            "tissue_ihc_summary": {
+                "total_tissues_profiled": 1,
+                "high_expression_count": 0,
+                "medium_expression_count": 1,
+                "low_expression_count": 0,
+                "not_detected_count": 0,
+                "organ_systems": {
+                    "Central Nervous System": [
+                        {"tissue": "cerebral cortex", "organ": "brain", "level": "Medium", "score": 2}
+                    ]
+                },
+            },
+            "concordance_summary": {
+                "concordance_score": 0.82,
+                "concordance_classification": "High Concordance",
+                "discordant_tissues": [],
+            },
+            "pathology_summary": {
+                "prognostic_status": "Unfavorable",
+                "cancer_types_summary": "Summary",
+                "cancer_types": [{"cancer": "Breast cancer", "high_medium_fraction": None, "p_value": ""}],
+            },
+        }
+        rendered = gd.render_dashboard_html(minimal_payload)
+        self.assertIn("Central Nervous System", rendered)
+        self.assertIn("cerebral cortex", rendered)
+        self.assertIn("p = 1.00000", rendered)
+
+        # 6. hpa_cli._write_output rejects NaN (allow_nan=False parity)
+        with self.assertRaises(ValueError):
+            hpa_cli._write_output({"bad": float("nan")}, None)
+
 
 class TestEndToEndPipelineAndDashboard(unittest.TestCase):
     """End-to-end system tests validating CLI execution and dashboard.html output."""
@@ -403,7 +539,7 @@ class TestEndToEndPipelineAndDashboard(unittest.TestCase):
             ]
             env = dict(os.environ)
             env["GTK_THEME"] = "Adwaita:dark"
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False, env=env)
             self.assertEqual(proc.returncode, 0, f"Pipeline failed: {proc.stderr}")
 
             self.assertEqual(

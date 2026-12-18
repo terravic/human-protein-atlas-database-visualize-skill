@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import http.client
 import json
 import logging
 import math
@@ -138,7 +139,14 @@ def _validate_hpa_url(url: str) -> str:
     """Ensure outbound HTTP calls use HTTPS and target allowlisted Human Protein Atlas hosts."""
     parsed = urllib.parse.urlparse(url)
     hostname = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or hostname not in ALLOWED_HPA_HOSTS:
+    port = parsed.port
+    if (
+        parsed.scheme != "https"
+        or hostname not in ALLOWED_HPA_HOSTS
+        or port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         raise ValueError(
             f"Disallowed target URL '{url}'. Only HTTPS requests to proteinatlas.org are permitted."
         )
@@ -209,13 +217,18 @@ class RateLimitedHttpClient:
                         raise ValueError(
                             f"Response from {safe_url} exceeded maximum allowed size of {MAX_RESPONSE_BYTES} bytes."
                         )
-                    return raw_bytes.decode("utf-8")
-            except (urllib.error.URLError, TimeoutError) as exc:
-                if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
-                    raise RuntimeError(
-                        f"HTTP {exc.code} retrieving URL {safe_url}: {exc}. "
-                        "Use --mock for offline deterministic execution."
-                    ) from exc
+                    return raw_bytes.decode("utf-8-sig")
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                    if 400 <= exc.code < 500 and exc.code != 429:
+                        raise RuntimeError(
+                            f"HTTP {exc.code} retrieving URL {safe_url}: {exc}. "
+                            "Use --mock for offline deterministic execution."
+                        ) from exc
                 last_err = exc
                 logger.warning("Request to %s failed (attempt %d/%d): %s", safe_url, attempt + 1, retries, exc)
                 if attempt < retries - 1:
@@ -330,8 +343,10 @@ def resolve_ensembl_id(gene_symbol: str, mock: bool = False, client: Optional[Ra
             break
 
     resolved_ensembl = _validate_ensembl_id(str(selected.get("Ensembl", "")))
+    raw_gene = selected.get("Gene")
+    gene_name = raw_gene.strip() if isinstance(raw_gene, str) and raw_gene.strip() else symbol
     return {
-        "gene_symbol": str(selected.get("Gene") or symbol).strip(),
+        "gene_symbol": gene_name,
         "ensembl_id": resolved_ensembl,
         "uniprot_id": str(selected.get("Uniprot", "") or ""),
         "gene_description": str(selected.get("Gene description", "") or ""),
@@ -361,7 +376,7 @@ def get_tissue_expression(
         data = _parse_xml_tissue_expression(xml_text, clean_id)
 
     if tissues is not None:
-        allowed = {str(t).strip().lower() for t in tissues if str(t).strip()}
+        allowed = {str(t).strip().lower() for t in tissues if t is not None and str(t).strip()}
         if not allowed:
             raise ValueError("Tissue filter must specify at least one non-empty tissue name.")
         filtered = [
@@ -383,6 +398,14 @@ def _find_xml_text(node: ET.Element, *paths: str, default: str = "") -> str:
         if el is not None and el.text and el.text.strip():
             return el.text.strip()
     return default
+
+
+_IHC_LEVEL_RANK: Dict[str, int] = {
+    "high": 3,
+    "medium": 2,
+    "low": 1,
+    "not detected": 0,
+}
 
 
 def _parse_xml_tissue_expression(xml_text: str, ensembl_id: str) -> Dict[str, Any]:
@@ -413,27 +436,52 @@ def _parse_xml_tissue_expression(xml_text: str, ensembl_id: str) -> Dict[str, An
             verification = ver_text.capitalize()
             break
 
-    tissue_map: Dict[str, Dict[str, str]] = {}
+    tissue_map: Dict[str, tuple[int, Dict[str, str]]] = {}
     for block in blocks:
         for data_el in block.findall("data"):
             tissue_name = _find_xml_text(data_el, "tissue").lower()
             if not tissue_name:
                 continue
-            level_raw = _find_xml_text(data_el, ".//level[@type='expression']", ".//level")
-            level_val = level_raw.capitalize() if level_raw else "Not detected"
-            cell_type = _find_xml_text(data_el, ".//tissueCell/cellType", default="glandular cells")
-            tissue_map[tissue_name] = {
-                "tissue": tissue_name,
-                "level": level_val,
-                "cell_type": cell_type,
-            }
+            direct_level = _find_xml_text(data_el, "./level[@type='expression']", "./level")
+            cell_els = data_el.findall("./tissueCell")
+            best_score = -1
+            best_level = "Not detected"
+            best_cell = _find_xml_text(data_el, ".//tissueCell/cellType", default="glandular cells")
+
+            if direct_level:
+                best_level = direct_level.capitalize()
+                best_score = _IHC_LEVEL_RANK.get(best_level.lower(), 0)
+            elif cell_els:
+                for cell_el in cell_els:
+                    c_lvl = _find_xml_text(cell_el, "./level[@type='expression']", "./level")
+                    c_val = c_lvl.capitalize() if c_lvl else "Not detected"
+                    c_score = _IHC_LEVEL_RANK.get(c_val.lower(), 0)
+                    if c_score > best_score:
+                        best_score = c_score
+                        best_level = c_val
+                        best_cell = _find_xml_text(cell_el, "./cellType", default=best_cell)
+            else:
+                fallback_lvl = _find_xml_text(data_el, ".//level[@type='expression']", ".//level")
+                best_level = fallback_lvl.capitalize() if fallback_lvl else "Not detected"
+                best_score = _IHC_LEVEL_RANK.get(best_level.lower(), 0)
+
+            existing = tissue_map.get(tissue_name)
+            if existing is None or best_score > existing[0]:
+                tissue_map[tissue_name] = (
+                    best_score,
+                    {
+                        "tissue": tissue_name,
+                        "level": best_level,
+                        "cell_type": best_cell,
+                    },
+                )
 
     return {
         "ensembl_id": ensembl_id,
         "gene_symbol": gene_symbol,
         "technology": "IHC",
         "verification": verification,
-        "tissues": list(tissue_map.values()),
+        "tissues": [entry for _, entry in tissue_map.values()],
     }
 
 
@@ -474,9 +522,11 @@ def get_subcellular_location(
         rec.get("Reliability (IF)") or rec.get("Reliability (IH)") or rec.get("Reliability") or "Uncertain"
     ).strip() or "Uncertain"
 
+    raw_gene = rec.get("Gene")
+    gene_name = raw_gene.strip() if isinstance(raw_gene, str) and raw_gene.strip() else clean_id
     return {
         "ensembl_id": clean_id,
-        "gene_symbol": str(rec.get("Gene") or clean_id).strip(),
+        "gene_symbol": gene_name,
         "reliability": reliability,
         "locations_all": all_locs,
         "main_locations": main_locs,
@@ -486,7 +536,7 @@ def get_subcellular_location(
 
 def _normalize_list_field(val: Any) -> List[str]:
     if isinstance(val, list):
-        return [str(v).strip() for v in val if str(v).strip()]
+        return [str(v).strip() for v in val if v is not None and str(v).strip()]
     if isinstance(val, str) and val.strip():
         return [part.strip() for part in re.split(r"[;,]", val) if part.strip()]
     return []
@@ -555,7 +605,7 @@ def search_hpa(
 
 
 def _write_output(payload: Any, output_path: Optional[str]) -> None:
-    serialized = json.dumps(payload, indent=2)
+    serialized = json.dumps(payload, indent=2, allow_nan=False)
     if output_path:
         target = Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -91,7 +91,7 @@ CANONICAL_ORGAN_SYSTEMS: List[str] = [
 @functools.lru_cache(maxsize=1)
 def _load_cached_tissue_mapping() -> tuple[Dict[str, Dict[str, str]], Dict[str, Dict[str, str]]]:
     try:
-        mapping = json.loads(MAPPING_PATH.read_text(encoding="utf-8"))
+        mapping = json.loads(MAPPING_PATH.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"Tissue organ mapping file not found: {MAPPING_PATH}") from exc
     return mapping, {k.lower(): v for k, v in mapping.items()}
@@ -112,12 +112,26 @@ def _system_color_for_score(mean_score: float) -> str:
     return "#787774"
 
 
+def _coerce_tissue_score(raw_score: Any) -> int:
+    if isinstance(raw_score, bool):
+        raise ValueError("Tissue score must be an integer in [0, 3], got bool.")
+    if isinstance(raw_score, int):
+        return max(0, min(3, raw_score))
+    if isinstance(raw_score, float) and math.isfinite(raw_score) and raw_score.is_integer():
+        return max(0, min(3, int(raw_score)))
+    if isinstance(raw_score, str) and raw_score.strip().isdigit():
+        return max(0, min(3, int(raw_score.strip())))
+    return 0
+
+
 def _render_tissue_row(tissue: Dict[str, Any]) -> str:
-    t_name = html.escape(str(tissue["tissue"]), quote=True)
-    u_id = html.escape(str(tissue["uberon_id"]), quote=True)
-    c_type = html.escape(str(tissue["cell_type"]), quote=True)
-    lvl = html.escape(str(tissue["level"]), quote=True)
-    scr = int(tissue["score"])
+    if not isinstance(tissue, dict):
+        return ""
+    t_name = html.escape(str(tissue.get("tissue") or ""), quote=True)
+    u_id = html.escape(str(tissue.get("uberon_id") or "UBERON:0000479"), quote=True)
+    c_type = html.escape(str(tissue.get("cell_type") or "not specified"), quote=True)
+    scr = _coerce_tissue_score(tissue.get("score", 0))
+    lvl = html.escape(str(tissue.get("level") or SCORE_TO_LEVEL.get(scr, "Not detected")), quote=True)
     if scr == 0:
         badge_html = (
             f'<span class="px-2 py-0.5 rounded font-mono text-xs" '
@@ -159,12 +173,18 @@ def analyze_tissue_ihc(
     for entry in tissues_list:
         if not isinstance(entry, dict):
             continue
-        tissue_name = str(entry.get("tissue", "")).strip()
+        raw_tissue = entry.get("tissue")
+        if raw_tissue is None:
+            continue
+        tissue_name = str(raw_tissue).strip()
         if not tissue_name:
             continue
-        raw_level = str(entry.get("level", "Not detected")).strip()
+        raw_lvl_val = entry.get("level")
+        raw_level = str(raw_lvl_val).strip() if raw_lvl_val is not None else "Not detected"
         score = LEVEL_TO_SCORE.get(raw_level.lower(), 0)
         canonical_level = SCORE_TO_LEVEL[score]
+        raw_cell = entry.get("cell_type")
+        cell_type = str(raw_cell).strip() if raw_cell is not None and str(raw_cell).strip() else "glandular cells"
         t_key = tissue_name.lower()
         existing = deduped.get(t_key)
         if existing is None or score > existing["score"]:
@@ -172,7 +192,7 @@ def analyze_tissue_ihc(
                 "tissue": tissue_name,
                 "level": canonical_level,
                 "score": score,
-                "cell_type": entry.get("cell_type", "glandular cells"),
+                "cell_type": cell_type,
             }
 
     counts = {
@@ -249,22 +269,54 @@ def analyze_tissue_ihc(
 
 def render_tissue_ihc_html(summary: Dict[str, Any]) -> str:
     """Render single-level bento cells and flat row dividers for anatomical IHC scores."""
+    if not isinstance(summary, dict):
+        raise ValueError("Tissue IHC summary must be a JSON object.")
     cards_html: List[str] = []
-    organ_systems = summary.get("organ_systems", {})
-    ranked_meta = summary.get("ranked_organ_systems", [])
+    organ_systems = summary.get("organ_systems")
+    if organ_systems is None:
+        organ_systems = {}
+    if not isinstance(organ_systems, dict):
+        raise ValueError("Tissue IHC summary 'organ_systems' must be a JSON object.")
+
+    ranked_meta = summary.get("ranked_organ_systems")
+    if ranked_meta is None:
+        synthesized: List[Dict[str, Any]] = []
+        for sys_name, sys_items in organ_systems.items():
+            if not isinstance(sys_items, list) or not sys_items:
+                continue
+            valid_items = [t for t in sys_items if isinstance(t, dict)]
+            if not valid_items:
+                continue
+            mean_score = round(sum(float(_coerce_tissue_score(i.get("score", 0))) for i in valid_items) / len(valid_items), 2)
+            synthesized.append({
+                "organ_system": sys_name,
+                "tissue_count": len(valid_items),
+                "organ_score": mean_score,
+                "system_color": _system_color_for_score(mean_score),
+            })
+        ranked_meta = sorted(
+            synthesized,
+            key=lambda m: (-m["organ_score"], -m["tissue_count"], str(m["organ_system"])),
+        )
+    elif not isinstance(ranked_meta, list):
+        raise ValueError("Tissue IHC summary 'ranked_organ_systems' must be a list.")
 
     for sys_meta in ranked_meta:
+        if not isinstance(sys_meta, dict) or "organ_system" not in sys_meta:
+            continue
         sys_name = sys_meta["organ_system"]
         raw_score = sys_meta.get("organ_score", 0.0)
-        if isinstance(raw_score, bool):
+        if isinstance(raw_score, bool) or raw_score is None:
             raise ValueError("organ_score must be a finite number.")
         organ_score = float(raw_score)
         if not math.isfinite(organ_score):
             raise ValueError("organ_score must be a finite number.")
         raw_color = str(sys_meta.get("system_color", "#787774")).strip()
-        sys_color = raw_color if SAFE_HEX_COLOR_RE.match(raw_color) else "#787774"
+        sys_color = raw_color.upper() if SAFE_HEX_COLOR_RE.match(raw_color) else "#787774"
         sys_text_color = TEXT_VAR_BY_COLOR.get(sys_color, "var(--text-teal, #0F766E)")
         tissues = organ_systems.get(sys_name, [])
+        if not isinstance(tissues, list):
+            tissues = []
         pct = max(0, min(100, int(round((organ_score / 3.0) * 100))))
         rows_html = "".join(_render_tissue_row(t) for t in tissues)
 

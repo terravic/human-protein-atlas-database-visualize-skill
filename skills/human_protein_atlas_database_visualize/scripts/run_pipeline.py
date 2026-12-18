@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -51,17 +53,31 @@ def _display_rel_path(path: Path, root: Path) -> Path:
         return Path(path.name)
 
 
-def _sync_root_dashboards(workspace_root: Path, dashboard_path: Path, dashboard_html: str) -> None:
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically via a same-directory temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
     try:
-        resolved_dashboard = dashboard_path.resolve()
-        for candidate in (
-            workspace_root / "dashboard.html",
-            workspace_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
-        ):
-            if candidate.parent.exists() and candidate.resolve() != resolved_dashboard:
-                candidate.write_text(dashboard_html, encoding="utf-8")
-    except OSError as exc:
-        logger.warning("Could not update workspace root dashboard.html: %s", exc)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _sync_root_dashboards(workspace_root: Path, dashboard_path: Path, dashboard_html: str) -> None:
+    resolved_dashboard = dashboard_path.resolve()
+    for candidate in (
+        workspace_root / "dashboard.html",
+        workspace_root / "skills" / "human_protein_atlas_database_visualize" / "dashboard.html",
+    ):
+        if candidate.parent.exists() and candidate.resolve() != resolved_dashboard:
+            _atomic_write_text(candidate, dashboard_html)
 
 
 def _format_summary(
@@ -114,18 +130,20 @@ def run_pipeline(
     license_path = hpa_cli.verify_license_guard()
     logger.info("Verified HPA license guard at %s", _display_rel_path(license_path, workspace_root))
 
-    if not gene and ensembl_id is None:
+    if gene is None and ensembl_id is None:
         raise ValueError("Either --gene (-g) or --ensembl_id (-e) must be specified.")
+    if not isinstance(output_dir, str) or not output_dir.strip():
+        raise ValueError("Output directory (--output_dir) must be a non-empty path.")
 
     explicit_ensembl = hpa_cli._validate_ensembl_id(str(ensembl_id)) if ensembl_id is not None else None
 
     out_dir = Path(output_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     # Share one client across live calls so the 2.0 QPS throttle applies across pipeline stages.
     http_client = None if mock else hpa_cli.RateLimitedHttpClient(qps=2.0)
 
-    if gene:
+    resolved: Optional[Dict[str, Any]] = None
+    if gene is not None:
         resolved = hpa_cli.resolve_ensembl_id(gene, mock=mock, client=http_client)
         target_ensembl = resolved["ensembl_id"]
         if explicit_ensembl is not None and target_ensembl != explicit_ensembl:
@@ -133,12 +151,15 @@ def run_pipeline(
                 f"Conflicting inputs: --gene '{gene}' resolved to '{target_ensembl}', "
                 f"which does not match --ensembl_id '{explicit_ensembl}'."
             )
-        target_gene = resolved.get("gene_symbol", gene.upper())
-        _write_json(out_dir / "resolved_id.json", resolved)
+        target_gene = resolved.get("gene_symbol", gene.strip().upper())
     else:
         assert explicit_ensembl is not None
         target_ensembl = explicit_ensembl
         target_gene = target_ensembl
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if resolved is not None:
+        _write_json(out_dir / "resolved_id.json", resolved)
 
     atlas_entry = hpa_cli.get_atlas_entry(target_ensembl, mock=mock, client=http_client)
     if atlas_entry.get("Gene"):
